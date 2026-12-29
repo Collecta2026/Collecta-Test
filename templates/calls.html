@@ -17,7 +17,7 @@
   <div class="card shadow-sm mb-3"><div class="card-body">
     <h6>Generate call plan</h6>
     <p class="small text-muted">Auto-schedules the highest-priority overdue customers across working days, by aged debt.</p>
-    <form method="post" action="{{ url_for('calls_generate') }}">
+    <form method="post" action="{{ url_for('calls_generate') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <div class="mb-2"><label class="form-label small">Start date</label>
         <input type="date" class="form-control form-control-sm" name="start" value="{{ today() }}"></div>
       <div class="row g-2">
@@ -61,10 +61,10 @@
     <tr>
       <td>{{ loop.index }}</td>
       <td><a href="{{ url_for('customer_detail', cid=c.cust.id) }}" class="arabic">{{ c.cust.name }}</a>
-        <div class="small text-muted">{{ c.cust.cust_ref }} · A/C {{ c.cust.account_no or '—' }}</div>
+        <div class="small text-muted">{{ c.cust.cust_ref }} · A/C {{ c.cust.account_no or '—' }}{% if c.task.scheduled_for and c.task.scheduled_for|string < day|string %} · <span class="text-danger">missed {{ c.task.scheduled_for }}</span>{% endif %}</div>
         {% if c.reasons %}<div class="mt-1">{% for r in c.reasons %}<span class="badge rounded-pill bg-light text-dark border me-1" style="font-size:.66rem;">{{ r }}</span>{% endfor %}</div>{% endif %}</td>
       <td>{{ c.phone or '—' }}</td>
-      <td class="money text-danger">{{ c.overdue|money(c.currency) }}</td>
+      <td class="money text-danger">{% for k,v in c.amounts.items() %}<div>{{ v|money(k) }}</div>{% endfor %}</td>
       <td class="money">{{ c.oldest }}d</td>
       <td><span class="badge bg-{{ ['secondary','info','warning','danger','dark'][c.level] }}">L{{ c.level }}</span></td>
       <td class="money fw-bold">{{ '%.0f'|format(c.score) }}</td>
@@ -74,7 +74,7 @@
       </td>
     </tr>
     <tr class="collapse" id="log{{ c.task.id }}"><td colspan="8">
-      <form method="post" action="{{ url_for('calls_log', tid=c.task.id) }}" class="row g-2 align-items-end bg-light p-2 rounded">
+      <form method="post" action="{{ url_for('calls_log', tid=c.task.id) }}" class="row g-2 align-items-end bg-light p-2 rounded"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <div class="col-md-3"><label class="form-label small">Outcome</label>
           <select class="form-select form-select-sm" name="outcome">
             {% for o in outcomes %}<option value="{{o}}">{{ o.replace('_',' ')|title }}</option>{% endfor %}</select></div>
@@ -93,7 +93,7 @@
         {% if preview %}Top priorities right now (generate a plan to schedule them):{% endif %}</td></tr>
       {% for p in preview %}
       <tr><td>{{ loop.index }}</td><td class="arabic">{{ p.customer }}<div class="small text-muted">{{ p.cust_ref }}</div></td>
-        <td>{{ p.phone or '—' }}</td><td class="money text-danger">{{ p.overdue|money(p.currency) }}</td>
+        <td>{{ p.phone or '—' }}</td><td class="money text-danger">{% for k,v in p.amounts.items() %}<div>{{ v|money(k) }}</div>{% endfor %}</td>
         <td class="money">{{ p.oldest }}d</td><td><span class="badge bg-secondary">L{{ p.level }}</span></td>
         <td class="money fw-bold">{{ '%.0f'|format(p.score) }}</td><td class="text-muted small">preview</td></tr>
       {% endfor %}

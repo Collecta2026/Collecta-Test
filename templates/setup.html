@@ -5,19 +5,18 @@
 <div class="container" style="max-width:560px;">
 <div class="card shadow-sm mt-5"><div class="card-body p-4">
   <h4 style="color:#1f3864;font-weight:700;">Welcome to {{ product_name or "Collecta" }} — first-time setup</h4>
-  <p class="text-muted small">Database in use: <b>{{ db_kind }}</b>. This loads the opening ledger
-  (EGP 10,538,790 / USD 274,629) and creates your administrator account.</p>
+  <p class="text-muted small">Database in use: <b>{{ db_kind }}</b>. This creates your administrator account{% if has_seed %} and can load the opening ledger{% endif %}.</p>
   {% with msgs = get_flashed_messages(with_categories=true) %}{% for cat,m in msgs %}
     <div class="alert alert-{{cat}} py-2">{{ m }}</div>{% endfor %}{% endwith %}
-  <form method="post">
+  <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <div class="mb-3"><label class="form-label">Admin username</label>
       <input class="form-control" name="username" value="admin" required></div>
     <div class="mb-3"><label class="form-label">Admin password</label>
-      <input class="form-control" type="password" name="password" required></div>
+      <input class="form-control" type="password" name="password" minlength="8" autocomplete="new-password" required></div>
     <div class="mb-3"><label class="form-label">USD → EGP rate (FX)</label>
       <input class="form-control" name="fx_rate" value="50.5"></div>
-    <div class="form-check mb-3"><input class="form-check-input" type="checkbox" name="load_data" value="1" checked>
-      <label class="form-check-label">Load the base debtor ledger (recommended)</label></div>
+    {% if has_seed %}<div class="form-check mb-3"><input class="form-check-input" type="checkbox" name="load_data" value="1" checked>
+      <label class="form-check-label">Load the opening debtor ledger</label></div>{% endif %}
     <button class="btn btn-primary w-100" style="background:#1f3864;border:0;">Complete setup</button>
   </form>
 </div></div></div></body></html>

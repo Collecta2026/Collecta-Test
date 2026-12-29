@@ -40,12 +40,12 @@
       <td class="money" style="color:#bf8f00;">{{ r.provision|money }}</td>
       <td class="money fw-bold">{{ r.net|money }}</td>
       <td class="noprint">
-        <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#lg{{ r.cust.id }}">Edit</button>
+        {% if can('legal_manage') %}<button class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#lg{{ r.cust.id }}">Edit</button>{% endif %}
       </td>
     </tr>
     <tr class="collapse noprint" id="lg{{ r.cust.id }}"><td colspan="10">
       <div class="d-flex gap-3 bg-light p-2 rounded">
-        <form method="post" action="{{ url_for('legal_update', cid=r.cust.id) }}" class="d-flex gap-2 align-items-end">
+        <form method="post" action="{{ url_for('legal_update', cid=r.cust.id) }}" class="d-flex gap-2 align-items-end"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <div><label class="form-label small">Stage</label>
             <select class="form-select form-select-sm" name="stage">
               {% for s in stages %}<option {{ 'selected' if r.stage==s }}>{{ s }}</option>{% endfor %}</select></div>
@@ -53,7 +53,7 @@
             <input class="form-control form-control-sm" name="provision_pct" value="{{ '%.0f'|format(r.pct) }}" style="width:90px"></div>
           <button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;">Update</button>
         </form>
-        <form method="post" action="{{ url_for('legal_return', cid=r.cust.id) }}" onsubmit="return confirm('Return this account to active collections?')">
+        <form method="post" action="{{ url_for('legal_return', cid=r.cust.id) }}" onsubmit="return confirm('Return this account to active collections?')"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <button class="btn btn-sm btn-outline-danger">Return to active</button></form>
       </div>
     </td></tr>
@@ -65,7 +65,7 @@
 {% endfor %}
 {% if not ll.rows %}<div class="alert alert-light border">No accounts in the legal sub-ledger yet.</div>{% endif %}
 
-<!-- Candidates -->
+{% if can('legal_manage') %}<!-- Candidates -->
 <div class="card shadow-sm noprint"><div class="card-body">
   <div class="d-flex justify-content-between align-items-center">
     <h6 class="mb-0">Candidates for legal transfer</h6>
@@ -84,7 +84,7 @@
       <td>{{ c.cust_ref }}</td><td class="arabic">{{ c.customer }}</td><td>{{ c.currency }}</td>
       <td class="money text-danger">{{ c.overdue|money(c.currency) }}</td><td class="money">{{ c.oldest }}d</td>
       <td>
-        <form method="post" action="{{ url_for('legal_transfer') }}" class="d-flex gap-1 align-items-center">
+        <form method="post" action="{{ url_for('legal_transfer') }}" class="d-flex gap-1 align-items-center"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <input type="hidden" name="customer_id" value="{{ c.customer_id }}">
           <select class="form-select form-select-sm" name="stage" style="width:150px">
             {% for s in stages %}<option>{{ s }}</option>{% endfor %}</select>
@@ -97,5 +97,5 @@
     {% if not cands %}<tr><td colspan="6" class="text-muted small">No candidates at this threshold.</td></tr>{% endif %}
     </tbody>
   </table>
-</div></div>
+</div></div>{% endif %}
 {% endblock %}

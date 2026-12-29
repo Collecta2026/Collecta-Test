@@ -7,16 +7,16 @@
   <a class="btn btn-sm btn-outline-success" href="?export=xlsx">Excel</a>
   <a class="btn btn-sm btn-outline-danger" href="?export=pdf">PDF</a>
 </div>
-<p class="text-muted small">Customers whose outstanding exceeds their limit are flagged. Set limits on each customer's page.</p>
+<p class="text-muted small">Customers whose outstanding exceeds their limit are flagged. Set limits on each customer's page. A limit is in the customer's main currency; debts in the other currency count at the rate in Settings.</p>
 <div class="card shadow-sm"><div class="card-body table-responsive">
 <table class="table table-sm table-hover">
-<thead><tr><th>Ref</th><th>Account No.</th><th>Customer</th><th>Ccy</th>
+<thead><tr><th>Ref</th><th>Account No.</th><th>Customer</th><th>Account</th><th>Ccy</th>
 <th class="money">Outstanding</th><th class="money">Overdue</th><th class="money">Credit Limit</th><th class="money">Headroom</th><th>Status</th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr class="{{ 'table-danger' if r.over }}">
 <td><a href="{{ url_for('customer_detail', cid=r.cust.id) }}">{{ r.cust.cust_ref }}</a></td>
-<td>{{ r.cust.account_no or '—' }}</td><td class="arabic">{{ r.cust.name }}</td><td>{{ r.cust.currency }}</td>
+<td>{{ r.cust.account_no or '—' }}</td><td class="arabic">{{ r.cust.name }}</td><td>{{ 'Parts' if r.kind=='PARTS' else 'Machine' }}</td><td>{{ r.cust.currency }}</td>
 <td class="money">{{ r.total|money(r.cust.currency) }}</td>
 <td class="money text-danger">{{ r.overdue|money(r.cust.currency) }}</td>
 <td class="money">{{ r.limit|money(r.cust.currency) if r.limit is not none else '—' }}</td>

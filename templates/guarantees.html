@@ -23,7 +23,7 @@
   <td class="money">{{ g.amount|money(g.currency) if g.amount else '' }}</td>
   <td>{{ g.due_date or '—' }}</td>
   <td><span class="badge bg-{{ {'held':'secondary','due':'warning','cleared':'success','bounced':'danger','returned':'dark'}.get(g.status,'secondary') }} {{ 'text-dark' if g.status=='due' }}">{{ g.status }}</span></td>
-  <td><form method="post" action="{{ url_for('guarantee_update', gid=g.id) }}" class="d-flex gap-1">
+  <td><form method="post" action="{{ url_for('guarantee_update', gid=g.id) }}" class="d-flex gap-1"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <select name="status" class="form-select form-select-sm" style="width:110px;">{% for s in statuses %}<option value="{{ s }}" {{ 'selected' if g.status==s }}>{{ s }}</option>{% endfor %}</select>
     <button class="btn btn-sm btn-outline-secondary">Set</button></form></td></tr>
 {% else %}<tr><td colspan="9" class="text-center text-muted py-3">No guarantees recorded yet.</td></tr>{% endfor %}

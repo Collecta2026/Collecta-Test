@@ -4,34 +4,38 @@
 <p class="text-muted small">Books a new machine instalment plan against a signed contract. The <b>contract is the
   authorisation</b> — no separate approval step — so a contract reference is required and recorded on every instalment.</p>
 <div class="card shadow-sm"><div class="card-body">
-<form method="post" class="row g-3">
+<form method="post" class="row g-3"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div class="col-md-6">
     <label class="form-label small">Customer</label>
-    <select class="form-select form-select-sm" name="cust_ref" required>
+    <select class="form-select form-select-sm pick" name="cust_ref" id="cust" required>
       <option value="">— choose customer —</option>
-      {% for c in customers %}<option value="{{ c.cust_ref }}">{{ c.cust_ref }} · {{ c.name }} ({{ c.currency }})</option>{% endfor %}
+      {% for c in customers %}<option value="{{ c.cust_ref }}" {{ 'selected' if c.cust_ref in (f.get('cust_ref'), f.get('cust')) }}>{{ c.label }} ({{ c.currency }})</option>{% endfor %}
     </select>
   </div>
   <div class="col-md-3">
     <label class="form-label small">Currency</label>
     <select class="form-select form-select-sm" name="currency" id="ccy" onchange="document.getElementById('fxwrap').style.display=(this.value=='USD'?'block':'none')">
-      <option value="">(use customer's)</option><option>EGP</option><option>USD</option></select>
+      <option value="">(use customer's)</option>{% for c in CURRENCIES %}<option {{ 'selected' if f.get('currency')==c }}>{{ c }}</option>{% endfor %}</select>
   </div>
   <div class="col-md-3">
     <label class="form-label small">Total contract value</label>
-    <input class="form-control form-control-sm" name="total" required placeholder="e.g. 600000">
+    <input class="form-control form-control-sm" name="total" required placeholder="e.g. 600000" value="{{ f.get('total','') }}" inputmode="decimal">
   </div>
+  <div class="col-md-3"><label class="form-label small">Machine model</label><input class="form-control form-control-sm" name="machine_model" maxlength="120" value="{{ f.get('machine_model','') }}" placeholder="e.g. CBCT X5"></div>
+  <div class="col-md-3"><label class="form-label small">Serial number</label><input class="form-control form-control-sm" name="serial_no" maxlength="80" value="{{ f.get('serial_no','') }}"></div>
+  <div class="col-md-3"><label class="form-label small">Contract date</label><input type="date" class="form-control form-control-sm" name="sold_on" value="{{ f.get('sold_on') or today() }}" max="{{ today() }}"></div>
+  <div class="col-md-3"><label class="form-label small">Down payment (due on the contract date)</label><input class="form-control form-control-sm" name="down" value="{{ f.get('down','') }}" placeholder="0" inputmode="decimal"></div>
   <div class="col-md-3">
     <label class="form-label small">Number of instalments</label>
-    <input class="form-control form-control-sm" name="count" value="12" required>
+    <input class="form-control form-control-sm" name="count" type="number" min="1" max="360" value="{{ f.get('count') or 12 }}" required>
   </div>
   <div class="col-md-3">
     <label class="form-label small">First due date</label>
-    <input type="date" class="form-control form-control-sm" name="first_due">
+    <input type="date" class="form-control form-control-sm" name="first_due" value="{{ f.get('first_due','') }}">
   </div>
   <div class="col-md-3">
-    <label class="form-label small">Frequency (days)</label>
-    <input class="form-control form-control-sm" name="freq_days" value="30">
+    <label class="form-label small">Every</label>
+    <select class="form-select form-select-sm" name="freq_days">{% for d,l in [(30,'month'),(60,'2 months'),(90,'3 months'),(120,'4 months'),(180,'6 months'),(360,'year')] %}<option value="{{ d }}" {{ 'selected' if f.get('freq_days')==d|string }}>{{ l }}</option>{% endfor %}</select>
   </div>
   <div class="col-md-3" id="fxwrap" style="display:none;">
     <label class="form-label small">Original contract FX rate (USD→EGP)</label>
@@ -40,20 +44,22 @@
   </div>
   <div class="col-md-6">
     <label class="form-label small">Signed contract reference <span class="text-danger">*</span></label>
-    <input class="form-control form-control-sm" name="contract_ref" required placeholder="e.g. CT-2026-014">
+    <input class="form-control form-control-sm" name="contract_ref" maxlength="120" value="{{ f.get('contract_ref','') }}" required placeholder="e.g. CT-2026-014">
   </div>
   <div class="col-md-3">
     <label class="form-label small">Security</label>
     <input class="form-control form-control-sm" name="security" value="Contract">
   </div>
+  <div class="col-md-3"><label class="form-label small">Invoice number in TriB (optional)</label><input class="form-control form-control-sm" name="trib_invoice" maxlength="40" value="{{ f.get('trib_invoice','') }}"></div>
   <div class="col-12">
     <label class="form-label small">Description (optional)</label>
     <input class="form-control form-control-sm" name="description" placeholder="e.g. Model X analyser">
   </div>
   <div class="col-12">
     <button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;">Book machine deal</button>
-    <span class="text-muted small ms-2">The value is split evenly across the instalments (last absorbs any rounding).</span>
+    <span class="text-muted small ms-2">The machine gets its own account. The value less the down payment is split evenly, and the last instalment takes any rounding.</span>
   </div>
 </form>
 </div></div>
+<script>document.getElementById('ccy').onchange();</script>
 {% endblock %}

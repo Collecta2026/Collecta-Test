@@ -1,0 +1,19 @@
+{% extends "base.html" %}{% block title %}Machine account{% endblock %}
+{% block content %}
+<h4 style="color:#1f3864;">{{ m.code if m else 'New machine account' }} — <bdi>{{ cust.name }}</bdi></h4>
+<p class="text-muted small">For a machine the customer already has. To book a new sale with its instalments, use <a href="{{ url_for('machine_new', cust=cust.cust_ref) }}">New machine deal</a>.</p>
+<form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><div class="card shadow-sm mb-3"><div class="card-body row g-3">
+  <div class="col-md-4"><label class="form-label small">Machine model</label><input class="form-control form-control-sm" name="machine_model" maxlength="120" value="{{ m.machine_model or '' if m else '' }}"></div>
+  <div class="col-md-3"><label class="form-label small">Serial number</label><input class="form-control form-control-sm" name="serial_no" maxlength="80" value="{{ m.serial_no or '' if m else '' }}"></div>
+  <div class="col-md-3"><label class="form-label small">Contract reference</label><input class="form-control form-control-sm" name="contract_ref" maxlength="120" value="{{ m.contract_ref or '' if m else '' }}"></div>
+  <div class="col-md-2"><label class="form-label small">Currency</label>{% if m %}<div class="form-control form-control-sm bg-light">{{ m.currency }}</div>{% else %}<select class="form-select form-select-sm" name="currency">{% for c in CURRENCIES %}<option {{ 'selected' if c==cust.currency }}>{{ c }}</option>{% endfor %}</select>{% endif %}</div>
+  <div class="col-md-3"><label class="form-label small">Sale date</label><input type="date" class="form-control form-control-sm" name="sold_on" value="{{ m.sold_on or '' if m else '' }}"></div>
+  {% if m %}<div class="col-md-3 d-flex align-items-end"><div class="form-check"><input class="form-check-input" type="checkbox" name="active" value="1" id="act" {{ 'checked' if m.active is not false }}><label class="form-check-label small" for="act">In use</label></div></div>{% endif %}
+</div></div>
+{% if loose %}<div class="card shadow-sm mb-3"><div class="card-body table-responsive"><h6>Instalments not linked to a machine yet</h6>
+<p class="small text-muted">Tick the ones that belong to this machine. Only instalments in the machine's currency are linked.</p>
+<table class="table table-sm"><thead><tr><th><input type="checkbox" onclick="document.querySelectorAll('[name=inst_ids]').forEach(x=>x.checked=this.checked)" aria-label="All"></th><th>ID</th><th>Due</th><th>Reference</th><th class="money">Original</th><th class="money">Net</th></tr></thead><tbody>
+{% for r in loose %}<tr><td><input type="checkbox" name="inst_ids" value="{{ r.id }}"></td><td>{{ r.inst_id }}</td><td>{{ r.due_date or '—' }}</td><td>{{ r.reference or '' }}</td><td class="money">{{ r.original|money(r.currency) }}</td><td class="money">{{ r.net|money(r.currency) }}</td></tr>{% endfor %}</tbody></table></div></div>{% endif %}
+<button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;">Save</button> <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('customer_detail', cid=cust.id) }}">Cancel</a>
+</form>
+{% endblock %}

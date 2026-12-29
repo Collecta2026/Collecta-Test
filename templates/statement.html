@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% block title %}Statement — {{ cust.name }}{% endblock %}
+{% block content %}
+<form method="get" class="row g-2 align-items-end mb-3 noprint">
+  <div class="col-auto"><label class="form-label small mb-0">Currency</label><select class="form-select form-select-sm" name="ccy" onchange="this.form.submit()">{% for c in CURRENCIES %}<option {{ 'selected' if c==ccy }}>{{ c }}</option>{% endfor %}</select></div>
+  <div class="col-auto"><label class="form-label small mb-0">From</label><input type="date" class="form-control form-control-sm" name="from" value="{{ start or '' }}"></div>
+  <div class="col-auto"><label class="form-label small mb-0">To</label><input type="date" class="form-control form-control-sm" name="to" value="{{ end }}"></div>
+  <div class="col-auto"><button class="btn btn-sm btn-outline-secondary">Show</button></div>
+  <div class="col-auto ms-auto">{% if can('exports') %}{% for f,l,c in [('csv','CSV','success'),('xlsx','Excel','success'),('pdf','PDF','danger')] %}<a class="btn btn-sm btn-outline-{{ c }}" href="{{ url_for('statement', **{'cid':cust.id,'ccy':ccy,'from':start or '','to':end,'export':f}) }}">{{ l }}</a> {% endfor %}{% endif %}
+    <button type="button" class="btn btn-sm btn-primary" style="background:#1f3864;border:0;" onclick="window.print()">Print</button>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('customer_detail', cid=cust.id) }}">Customer</a></div>
+</form>
+<div class="card shadow-sm"><div class="card-body table-responsive">
+  <div class="d-flex justify-content-between mb-3"><div><h5 style="color:#1f3864;">Statement of account</h5><div class="fw-bold"><bdi>{{ cust.name }}</bdi></div>
+    <div class="small text-muted">{{ cust.cust_ref }}{% if cust.account_no %} · A/C {{ cust.account_no }}{% endif %}{% if cust.address %}<br>{{ cust.address }}{% endif %}</div></div>
+    <div class="text-end"><div class="small text-muted">{% if start %}{{ start }} to {{ end }}{% else %}As at {{ end }}{% endif %} · {{ ccy }}</div><div class="small text-muted mt-2">Balance</div><div class="fs-4 fw-bold" style="color:#1f3864;">{{ st.closing|money(ccy) }}</div></div></div>
+  <table class="table table-sm"><thead><tr><th>Date</th><th>Reference</th><th>Details</th><th>Due</th><th class="money">Debit</th><th class="money">Credit</th><th class="money">Balance</th></tr></thead><tbody>
+  {% if start %}<tr class="fw-bold"><td>{{ start }}</td><td colspan="5">Opening balance</td><td class="money">{{ st.opening|money }}</td></tr>{% endif %}
+  {% for r in st.rows %}<tr><td>{{ r.date or 'Opening' }}</td><td>{{ r.ref }}</td><td><bdi>{{ r.text }}</bdi></td><td>{{ r.due or '' }}</td><td class="money">{{ r.debit|money if r.debit else '' }}</td><td class="money">{{ r.credit|money if r.credit else '' }}</td><td class="money">{{ r.balance|money }}</td></tr>
+  {% else %}<tr><td colspan="7" class="text-center text-muted py-3">No movements in {{ ccy }}.</td></tr>{% endfor %}
+  <tr class="fw-bold"><td colspan="4">Closing balance</td><td class="money">{{ st.debit|money }}</td><td class="money">{{ st.credit|money }}</td><td class="money">{{ st.closing|money(ccy) }}</td></tr></tbody></table>
+</div></div>
+{% endblock %}

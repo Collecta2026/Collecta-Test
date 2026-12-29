@@ -1,21 +1,23 @@
 {% extends "base.html" %}{% block title %}Confirm Allocation{% endblock %}
 {% block content %}
-<h4 style="color:#1f3864;">Confirm Allocation — {{ cust.name }} <span class="text-muted">({{ cust.cust_ref }})</span></h4>
-<p class="text-muted small">Proposed <b>oldest-first</b> allocation on the <b>{{ atype.title() }}</b> account in <b>{{ ccy }}</b>.
+<h4 style="color:#1f3864;">Confirm the split — <bdi>{{ cust.name }}</bdi> <span class="text-muted">({{ cust.cust_ref }})</span></h4>
+<p class="text-muted small">Proposed <b>oldest-first</b> allocation on the <b>{{ machine.label if machine else ('Parts' if atype=='PARTS' else 'Machine') }}</b> account in <b>{{ ccy }}</b>.
   Adjust any figure to override the suggestion, then confirm. Legal instalments are shown but not auto-allocated.</p>
 
+{% if twin %}<div class="alert alert-warning py-2">Receipt <a href="{{ url_for('receipt_view', rid=twin.id) }}">{{ twin.number }}</a> has the same customer, date and amount. Continue only if this is another payment.</div>{% endif %}
+{% if early %}<div class="alert alert-info py-2">This date is before {{ early }}, when the TriB link started, so the receipt stays in Collecta and is not sent to treasury.</div>{% endif %}
 <div class="card shadow-sm mb-3"><div class="card-body">
   <div class="row text-center">
-    <div class="col"><div class="text-muted small">Cash received</div><div class="fw-bold">{{ cash|money(ccy) }}</div></div>
-    {% if credit_used %}<div class="col"><div class="text-muted small">Credit applied</div><div class="fw-bold">{{ credit_used|money(ccy) }}</div></div>{% endif %}
-    <div class="col" style="border-left:2px solid #1f3864;"><div class="text-muted small">Total to allocate</div><div class="fw-bold" style="color:#1f3864;">{{ (cash+credit_used)|money(ccy) }}</div></div>
-    <div class="col"><div class="text-muted small">Auto-allocated</div><div class="fw-bold">{{ prop.allocated|money(ccy) }}</div></div>
-    <div class="col"><div class="text-muted small">Surplus → credit</div><div class="fw-bold {{ 'text-info' if prop.surplus>0 }}">{{ prop.surplus|money(ccy) }}</div></div>
+    <div class="col"><div class="text-muted small">Amount received</div><div class="fw-bold">{{ cash|money(ccy) }}</div></div>
+    {% if credit_used %}<div class="col"><div class="text-muted small">From money on account</div><div class="fw-bold">{{ credit_used|money(ccy) }}</div></div>{% endif %}
+    <div class="col" style="border-left:2px solid #1f3864;"><div class="text-muted small">To split</div><div class="fw-bold" style="color:#1f3864;">{{ (cash+credit_used)|money(ccy) }}</div></div>
+    <div class="col"><div class="text-muted small">Proposed</div><div class="fw-bold">{{ prop.allocated|money(ccy) }}</div></div>
+    <div class="col"><div class="text-muted small">Left on account</div><div class="fw-bold {{ 'text-info' if prop.surplus>0 }}">{{ prop.surplus|money(ccy) }}</div></div>
   </div>
-  {% if avail_credit and not credit_used %}<div class="small text-muted mt-2">Note: {{ avail_credit|money(ccy) }} unallocated credit is available on this account (not applied).</div>{% endif %}
+  {% if avail_credit and not credit_used %}<div class="small text-muted mt-2">Note: {{ avail_credit|money(ccy) }} is already on account and is not being used.</div>{% endif %}
 </div></div>
 
-<form method="post">
+<form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="step" value="confirm">
   <input type="hidden" name="cust_ref" value="{{ cust.cust_ref }}">
   <input type="hidden" name="account_type" value="{{ atype }}">
@@ -25,22 +27,27 @@
   <input type="hidden" name="collected_on" value="{{ collected_on }}">
   <input type="hidden" name="txn_ref" value="{{ txn_ref or '' }}">
   <input type="hidden" name="method" value="{{ method or '' }}">
+  <input type="hidden" name="form_key" value="{{ form_key() }}">
+  <input type="hidden" name="machine_id" value="{{ machine_id or '' }}">
+  <input type="hidden" name="cheque_number" value="{{ cheque_number or '' }}">
+  <input type="hidden" name="cheque_bank" value="{{ cheque_bank or '' }}">
+  <input type="hidden" name="cheque_due_date" value="{{ cheque_due_date or '' }}">
   <input type="hidden" name="comments" value="{{ comments or '' }}">
 
   <div class="card shadow-sm mb-3"><div class="card-body table-responsive">
     <table class="table table-sm align-middle"><thead><tr>
-      <th>Instalment</th><th>Due</th><th>Bucket</th><th class="money">Outstanding</th><th class="money" style="width:160px;">Allocate</th></tr></thead><tbody>
+      <th>Instalment</th><th>Machine</th><th>Due</th><th>Bucket</th><th class="money">Outstanding</th><th class="money" style="width:160px;">Allocate</th></tr></thead><tbody>
     {% for r in prop.rows %}<tr class="{{ 'table-warning' if r.legal }}">
       <td>{{ r.inst_id }}{% if r.legal %} <span class="badge bg-warning text-dark">legal</span>{% endif %}</td>
-      <td>{{ r.due_date or '—' }}</td><td>{{ r.bucket }}</td>
+      <td class="small">{{ r.machine or '—' }}</td><td>{{ r.due_date or '—' }}</td><td>{{ r.bucket }}</td>
       <td class="money">{{ r.net|money(ccy) }}</td>
       <td><input class="form-control form-control-sm money-in" name="alloc_{{ r.id }}" value="{{ '%.2f'|format(r.suggested) }}"
                  data-net="{{ r.net }}" style="text-align:right;"></td></tr>
-    {% else %}<tr><td colspan="5" class="text-center text-muted py-3">No open instalments on this account.</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="6" class="text-center text-muted py-3">No open instalments on this account.</td></tr>{% endfor %}
     </tbody>
-    <tfoot><tr><th colspan="4" class="text-end">Total allocated</th><th class="money"><span id="tot">0</span></th></tr></tfoot>
+    <tfoot><tr><th colspan="5" class="text-end">Total split</th><th class="money"><span id="tot">0</span></th></tr><tr id="lr"><th colspan="5" class="text-end" id="ll">Left on account</th><th class="money" id="left">0</th></tr></tfoot>
     </table>
-    <div class="small text-muted">Overriding: type any amount up to each instalment's outstanding. Anything you don't allocate is held as unallocated credit.</div>
+    <div class="small text-muted">Type any amount up to what each instalment owes. Whatever you do not split is held on the customer's account.</div>
   </div></div>
 
   {% if impact %}
@@ -52,7 +59,7 @@
   </div></div>
   {% endif %}
 
-  <button class="btn btn-primary btn-sm" style="background:#1f3864;border:0;">Confirm &amp; post receipt</button>
+  <button class="btn btn-primary btn-sm" style="background:#1f3864;border:0;" id="go">Save receipt</button>
   <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('collections') }}">Cancel</a>
 </form>
 
@@ -64,6 +71,9 @@
       if(v>net){v=net; el.value=net.toFixed(2);}
       t+=v;
     });
+    var left=Math.round(({{ (cash+credit_used)|float }}-t)*100)/100, f=function(v){return v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});};
+    document.getElementById('left').textContent=f(Math.abs(left)); document.getElementById('ll').textContent=left<0?'Too much by':'Left on account';
+    document.getElementById('lr').className=left<0?'text-danger':''; document.getElementById('go').disabled=left<0;
     document.getElementById('tot').textContent=t.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
   }
   document.querySelectorAll('.money-in').forEach(function(el){el.addEventListener('input',recompute);});

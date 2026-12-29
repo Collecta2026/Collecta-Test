@@ -34,56 +34,69 @@ def bucket_for(days_overdue):
     return "365+ Days"
 
 
-def _received_map():
-    """instalment_id -> total collected (Decimal)."""
-    rows = db.session.query(Collection.instalment_id,
-                            func.coalesce(func.sum(Collection.amount), 0)) \
-        .group_by(Collection.instalment_id).all()
-    return {iid: Decimal(str(total)) for iid, total in rows}
+CURRENCIES = ("EGP", "USD")
+CLOSED = {"converted": "Converted", "rescheduled": "Rescheduled", "cancelled": "Cancelled"}
 
 
-def instalment_rows(report_date=None, currency=None, account_type=None):
-    """Return enriched instalment dicts with net, days_overdue, bucket, status."""
-    report_date = report_date or date.today()
-    rec = _received_map()
+def _received_map(as_of, customer_id=None):
+    """instalment_id -> total paid by that date (Decimal). A reversed receipt counts until the day it was reversed."""
+    q = db.session.query(Collection.instalment_id, func.coalesce(func.sum(Collection.amount), 0)).filter(
+        Collection.applied_on <= as_of, (Collection.reversed_on.is_(None)) | (Collection.reversed_on > as_of))
+    if customer_id is not None:
+        q = q.filter(Collection.customer_id == customer_id)
+    return {iid: Decimal(str(total)) for iid, total in q.group_by(Collection.instalment_id).all()}
+
+
+def instalment_rows(report_date=None, currency=None, account_type=None, customer_id=None):
+    """Every instalment as it stood on the report date: what was paid by then, what is left, and its age.
+    An instalment raised later is left out, and one converted or rescheduled later is still open."""
+    today = date.today()
+    report_date = report_date or today
+    rec = _received_map(report_date, customer_id)
     q = db.session.query(Instalment, Customer).join(Customer, Instalment.customer_id == Customer.id)
     if currency:
         q = q.filter(Instalment.currency == currency)
     if account_type:
         q = q.filter(Instalment.account_type == account_type)
+    if customer_id is not None:
+        q = q.filter(Instalment.customer_id == customer_id)
+    if report_date < today:
+        q = q.filter((Instalment.date_raised.is_(None)) | (Instalment.date_raised <= report_date))
+    from models import MachineAccount
+    machines = {m.id: m for m in MachineAccount.query.all()}
     out = []
     for inst, cust in q.all():
         received = rec.get(inst.id, Decimal("0"))
-        state = (inst.state or "open")
-        if state in ("converted", "rescheduled"):
-            # Closed by conversion/reschedule — outstanding is zero and it is NOT a cash receipt.
-            net = Decimal("0")
-            dov = (report_date - inst.due_date).days if inst.due_date else None
-            bucket = "Converted" if state == "converted" else "Rescheduled"
-            status = state.upper()
-        else:
-            net = (inst.original_amount or Decimal("0")) - received
-            if net < 0:
-                net = Decimal("0")
-            dov = (report_date - inst.due_date).days if inst.due_date else None
-            if net <= 0:
-                bucket, status = "Settled", "SETTLED"
-            elif inst.due_date is None:
-                bucket, status = "No Due Date", "NO DATE"
+        closed = Decimal(str(inst.closed_amount or 0)) if inst.closed_on and inst.closed_on <= report_date else Decimal("0")
+        # What was converted or rescheduled is settled by that, not by cash. If a receipt behind the paid part is
+        # reversed later, that part is owed again and shows here.
+        net = max(Decimal("0"), Decimal(str(inst.original_amount or 0)) - received - closed)
+        dov = (report_date - inst.due_date).days if inst.due_date else None
+        state = "open"
+        if net <= 0:
+            if closed and inst.state in CLOSED:
+                state = inst.state
+                bucket, status = CLOSED[state], state.upper()
             else:
-                bucket = bucket_for(dov)
-                status = "OVERDUE" if dov > 0 else "CURRENT"
+                bucket, status = "Settled", "SETTLED"
+        elif inst.due_date is None:
+            bucket, status = "No Due Date", "NO DATE"
+        else:
+            bucket = bucket_for(dov)
+            status = "OVERDUE" if dov > 0 else "CURRENT"
+        m = machines.get(inst.machine_id)
         out.append(dict(
             inst_id=inst.inst_id, cust_ref=cust.cust_ref, account_no=cust.account_no,
             customer=cust.name, currency=inst.currency,
             account_type=(inst.account_type or "MACHINE"),
-            original=float(inst.original_amount or 0), received=float(received),
+            original=float(inst.original_amount or 0), received=float(received), closed=float(closed),
             net=float(net), due_date=inst.due_date, days_overdue=dov,
             bucket=bucket, status=status, security=inst.security,
             reference=inst.reference, customer_id=cust.id,
             state=state, origin=(inst.origin or "original"),
             orig_fx_rate=(float(inst.orig_fx_rate) if inst.orig_fx_rate is not None else None),
-            id=inst.id,
+            id=inst.id, date_raised=inst.date_raised, trib_invoice=inst.trib_invoice,
+            machine_id=inst.machine_id, machine_code=(m.code if m else ""), machine=(m.label if m else ""),
             legal=(cust.legal_status == "legal"),
         ))
     return out
@@ -143,15 +156,12 @@ def next_deal_inst_id(customer, tag):
     return f"{prefix}{n:02d}"
 
 
-def open_instalments(customer_id, currency=None, account_type=None):
-    """Open (not converted/rescheduled/settled) instalment rows with net > 0 for a customer."""
-    rows = [r for r in instalment_rows()
-            if r["customer_id"] == customer_id and r["state"] == "open" and r["net"] > 0]
-    if currency:
-        rows = [r for r in rows if r["currency"] == currency]
-    if account_type:
-        rows = [r for r in rows if r["account_type"] == account_type]
-    rows.sort(key=lambda r: (r["due_date"] or date.max))
+def open_instalments(customer_id, currency=None, account_type=None, machine_id=None):
+    """Open (not converted/rescheduled/settled) instalment rows with net > 0 for a customer, oldest due first."""
+    rows = [r for r in instalment_rows(currency=currency, account_type=account_type, customer_id=customer_id) if r["net"] > 0]
+    if machine_id:
+        rows = [r for r in rows if r["machine_id"] == machine_id]
+    rows.sort(key=lambda r: (r["due_date"] or date.max, r["inst_id"]))
     return rows
 
 
@@ -161,7 +171,7 @@ def compute_conversion(items, agreed_rate):
     Returns per-line and totals: original EGP value, new EGP value, FX gain/loss, total deal value."""
     agreed = Decimal(str(agreed_rate))
     rows = []
-    tot_usd = Decimal("0"); tot_orig = Decimal("0"); tot_new = Decimal("0"); have_orig = False
+    tot_usd = Decimal("0"); tot_orig = Decimal("0"); tot_new = Decimal("0"); have_orig = bool(items)
     for it in items:
         usd = Decimal(str(it["net"]))
         orig = Decimal(str(it["orig_fx_rate"])) if it.get("orig_fx_rate") else None
@@ -175,7 +185,9 @@ def compute_conversion(items, agreed_rate):
                          fx_diff=(float(diff) if diff is not None else None)))
         tot_usd += usd; tot_new += new_egp
         if orig_egp is not None:
-            tot_orig += orig_egp; have_orig = True
+            tot_orig += orig_egp
+        else:
+            have_orig = False          # one unknown rate makes the whole comparison meaningless
     fx_diff = float(tot_new - tot_orig) if have_orig else None
     return dict(rows=rows, agreed_rate=float(agreed),
                 total_usd=float(tot_usd),
@@ -190,15 +202,26 @@ def build_schedule(total, count, first_date, freq_days=30):
     """Split a total into `count` equal instalments (last absorbs rounding), dated from
     first_date every freq_days. Returns list of dict(amount, due_date)."""
     from datetime import timedelta
-    total = Decimal(str(total)); count = max(1, int(count))
-    base = (total / count).quantize(Decimal("0.01"))
+    total = Decimal(str(total)); count = max(1, min(360, int(count)))
+    freq_days = max(1, min(3650, int(freq_days)))
+    base = (total / count).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
     amounts = [base] * (count - 1)
     amounts.append(total - base * (count - 1))
-    out = []; d = first_date
-    for a in amounts:
-        out.append(dict(amount=float(a), due_date=d))
-        d = d + timedelta(days=int(freq_days))
+    out = []
+    for n, a in enumerate(amounts):
+        if freq_days in (30, 60, 90, 120, 180, 360):       # months: the same day of every month, not a day earlier each time
+            due = add_months(first_date, n * freq_days // 30)
+        else:
+            due = first_date + timedelta(days=freq_days * n)
+        out.append(dict(amount=float(a), due_date=due))
     return out
+
+
+def add_months(d, months):
+    import calendar
+    y, m = divmod(d.month - 1 + months, 12)
+    y, m = d.year + y, m + 1
+    return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
 
 
 def clearance_threshold_days():
@@ -211,8 +234,7 @@ def clearance_threshold_days():
 
 def customer_max_overdue(customer_id, report_date=None):
     """Highest days-overdue across a customer's open instalments (0 if none overdue)."""
-    rows = [r for r in instalment_rows(report_date=report_date)
-            if r["customer_id"] == customer_id and r["state"] == "open" and r["net"] > 0]
+    rows = [r for r in instalment_rows(report_date=report_date, customer_id=customer_id) if r["net"] > 0]
     days = [r["days_overdue"] for r in rows if r["days_overdue"] and r["days_overdue"] > 0]
     return max(days) if days else 0
 
@@ -261,64 +283,29 @@ def unguaranteed_exposure(report_date=None, currency=None):
     return rows
 
 
-def propose_allocation(customer_id, account_type, currency, amount):
-    """Oldest-due-date-first allocation within one account and currency.
+def propose_allocation(customer_id, account_type, currency, amount, machine_id=None):
+    """Oldest-due-date-first allocation within one account and currency, or within one machine.
     Legal-customer instalments are skipped in the auto-suggestion (0), but still listed so the
     controller can deliberately allocate to them on override. Ties broken by instalment ID;
-    instalments with no due date come last. Any surplus becomes unallocated credit on account."""
-    amount = Decimal(str(amount))
-    rows = [r for r in instalment_rows()
-            if r["customer_id"] == customer_id and r["account_type"] == account_type
-            and r["currency"] == currency and r["state"] == "open" and r["net"] > 0]
-    rows.sort(key=lambda r: (r["due_date"] or date.max, r["inst_id"]))
-    remaining = amount
+    instalments with no due date come last. Any surplus stays on the receipt as money on account."""
+    remaining = Decimal(str(amount))
+    amount = remaining
     out = []
-    for r in rows:
+    for r in open_instalments(customer_id, currency, account_type):
         net = Decimal(str(r["net"]))
-        if r["legal"]:
-            sugg = Decimal("0")           # skip legal/disputed in the auto-suggest
-        else:
-            sugg = min(remaining, net) if remaining > 0 else Decimal("0")
+        sugg = Decimal("0")
+        if not r["legal"] and (not machine_id or r["machine_id"] == machine_id):
+            sugg = min(remaining, net)
             remaining -= sugg
-        out.append(dict(id=r["id"], inst_id=r["inst_id"], due_date=r["due_date"],
-                        bucket=r["bucket"], net=float(net), suggested=float(sugg),
-                        legal=r["legal"]))
-    allocated = sum(Decimal(str(o["suggested"])) for o in out)
-    surplus = float(amount - allocated)
-    return dict(rows=out, amount=float(amount), allocated=float(allocated),
-                surplus=(surplus if surplus > 0.005 else 0.0))
+        out.append(dict(id=r["id"], inst_id=r["inst_id"], due_date=r["due_date"], machine=r["machine"],
+                        bucket=r["bucket"], net=float(net), suggested=float(sugg), legal=r["legal"]))
+    return dict(rows=out, amount=float(amount), allocated=float(amount - remaining), surplus=float(remaining))
 
 
-def get_account_credit(customer_id, account_type, currency):
-    from models import AccountCredit
-    c = AccountCredit.query.filter_by(customer_id=customer_id, account_type=account_type,
-                                      currency=currency).first()
-    return float(c.balance) if (c and c.balance) else 0.0
-
-
-def account_credits_for(customer_id):
-    """All non-zero unallocated credits for a customer, for display on the customer page."""
-    from models import AccountCredit
-    out = []
-    for c in AccountCredit.query.filter_by(customer_id=customer_id).all():
-        if c.balance and float(c.balance) > 0:
-            out.append(dict(account_type=c.account_type, currency=c.currency, balance=float(c.balance)))
-    return out
-
-
-def adjust_account_credit(customer_id, account_type, currency, delta):
-    from models import db, AccountCredit
-    c = AccountCredit.query.filter_by(customer_id=customer_id, account_type=account_type,
-                                      currency=currency).first()
-    if not c:
-        c = AccountCredit(customer_id=customer_id, account_type=account_type,
-                          currency=currency, balance=Decimal("0"))
-        db.session.add(c); db.session.flush()
-    c.balance = (c.balance or Decimal("0")) + Decimal(str(delta))
-    if c.balance < 0:
-        c.balance = Decimal("0")
-    db.session.commit()
-    return float(c.balance)
+def account_credits_for(customer_id, report_date=None):
+    """Money on account for a customer, for display on the customer page."""
+    from receipts import credits
+    return [dict(account_type=t, currency=ccy, balance=float(v)) for (_c, t, ccy), v in sorted(credits(report_date, customer_id).items())]
 
 
 def ageing_impact(pairs):
@@ -339,7 +326,7 @@ def conversion_report_rows():
          .join(Customer, Instalment.customer_id == Customer.id)
          .filter(Instalment.state == "converted"))
     for inst, cust in q.all():
-        usd = float(inst.original_amount or 0)
+        usd = float(inst.closed_amount if inst.closed_amount is not None else inst.original_amount or 0)
         orig = float(inst.orig_fx_rate) if inst.orig_fx_rate is not None else None
         rate = float(inst.converted_rate) if inst.converted_rate is not None else None
         orig_egp = (usd * orig) if orig is not None else None
@@ -349,40 +336,89 @@ def conversion_report_rows():
                         usd=usd, orig_rate=orig, agreed_rate=rate,
                         orig_egp=orig_egp, new_egp=new_egp, fx_diff=diff,
                         agreement_ref=inst.agreement_ref, linked_id=inst.linked_id,
-                        when=inst.created_at))
+                        when=inst.closed_on))
     out.sort(key=lambda r: (r["when"] or date.min), reverse=True)
     return out
 
 
-def customer_balances(report_date=None):
-    """Per-customer roll-up: total net, overdue, bucket split, oldest days."""
-    rows = instalment_rows(report_date=report_date)
+def customer_balances(report_date=None, customer_id=None):
+    """One row per customer and currency: total still owed, overdue, bucket split, oldest days, money on
+    account, and the balance after that money. A customer who buys in two currencies has two rows."""
+    from receipts import credits
     agg = {}
-    for r in rows:
-        c = agg.setdefault(r["customer_id"], dict(
-            customer_id=r["customer_id"], cust_ref=r["cust_ref"], account_no=r["account_no"],
-            customer=r["customer"], currency=r["currency"], total=0.0, overdue=0.0,
-            oldest=0, legal=r.get("legal", False), buckets={b: 0.0 for b in BUCKETS}))
+
+    def row(cid, ref, acct, name, ccy, legal):
+        return agg.setdefault((cid, ccy), dict(
+            customer_id=cid, cust_ref=ref, account_no=acct, customer=name, currency=ccy, total=0.0, overdue=0.0,
+            credit=0.0, balance=0.0, oldest=0, legal=legal, buckets={b: 0.0 for b in BUCKETS}))
+    for r in instalment_rows(report_date=report_date, customer_id=customer_id):
+        c = row(r["customer_id"], r["cust_ref"], r["account_no"], r["customer"], r["currency"], r["legal"])
         c["total"] += r["net"]
-        c["buckets"][r["bucket"]] = c["buckets"].get(r["bucket"], 0.0) + r["net"]
+        if r["net"]:
+            c["buckets"][r["bucket"]] = c["buckets"].get(r["bucket"], 0.0) + r["net"]
         if r["bucket"] in OVERDUE_BUCKETS:
             c["overdue"] += r["net"]
             if r["days_overdue"] and r["days_overdue"] > c["oldest"]:
                 c["oldest"] = r["days_overdue"]
+    held = credits(report_date, customer_id)
+    if held:
+        custs = {c.id: c for c in Customer.query.all()}
+        for (cid, _type, ccy), v in held.items():
+            k = custs[cid]
+            row(cid, k.cust_ref, k.account_no, k.name, ccy, k.legal_status == "legal")["credit"] += float(v)
+    for c in agg.values():
+        for f in ("total", "overdue", "credit"):
+            c[f] = round(c[f], 2)
+        c["buckets"] = {b: round(v, 2) for b, v in c["buckets"].items()}
+        c["balance"] = round(c["total"] - c["credit"], 2)
     return list(agg.values())
+
+
+def balances_map(report_date=None, customer_id=None):
+    """customer_id -> its rows, main currency first."""
+    main = {c.id: c.currency for c in Customer.query.all()}
+    out = {}
+    for b in customer_balances(report_date, customer_id):
+        out.setdefault(b["customer_id"], []).append(b)
+    for cid, rows in out.items():
+        rows.sort(key=lambda b: (b["currency"] != main.get(cid), b["currency"]))
+    return out
+
+
+def in_currency(amount, ccy, target):
+    """Only to weigh a debt in one currency against a limit in another, at the rate in Settings."""
+    if ccy == target:
+        return amount
+    fx = get_fx()
+    return amount * fx if target == "EGP" else amount / fx
+
+
+def limit_positions(report_date=None):
+    """(customer_id, account type) -> everything owed on that account in the customer's main currency, the currency
+    its credit limit is set in. Debts in the other currency count at the rate in Settings."""
+    main = {c.id: c.currency for c in Customer.query.all()}
+    out = {}
+    for r in instalment_rows(report_date=report_date):
+        if r["net"] > 0:
+            key = (r["customer_id"], r["account_type"])
+            out[key] = round(out.get(key, 0.0) + in_currency(r["net"], r["currency"], main[r["customer_id"]]), 2)
+    return out
 
 
 def dashboard_kpis(report_date=None):
     """KPIs per currency (never combined)."""
+    from receipts import credits
     rows = instalment_rows(report_date=report_date)
+    held = {ccy: float(sum(v for (_c, _t, cur), v in credits(report_date).items() if cur == ccy)) for ccy in CURRENCIES}
     k = {}
-    for ccy in ("EGP", "USD"):
+    for ccy in CURRENCIES:
         sub = [r for r in rows if r["currency"] == ccy]
         total = sum(r["net"] for r in sub)
         overdue = sum(r["net"] for r in sub if r["bucket"] in OVERDUE_BUCKETS)
         custs = {r["customer_id"] for r in sub if r["net"] > 0}
         cust_overdue = {r["customer_id"] for r in sub if r["bucket"] in OVERDUE_BUCKETS}
-        k[ccy] = dict(total=total, overdue=overdue,
+        total, overdue = round(total, 2), round(overdue, 2)
+        k[ccy] = dict(total=total, overdue=overdue, credit=held[ccy], balance=round(total - held[ccy], 2),
                       overdue_pct=(overdue / total * 100 if total else 0),
                       customers=len(custs), customers_overdue=len(cust_overdue))
     return k
@@ -390,15 +426,17 @@ def dashboard_kpis(report_date=None):
 
 def aged_matrix(currency, report_date=None):
     """Customer x bucket matrix for one currency, sorted by total desc, with totals."""
-    custs = [c for c in customer_balances(report_date=report_date) if c["currency"] == currency]
+    custs = [c for c in customer_balances(report_date=report_date)
+             if c["currency"] == currency and (c["total"] or c["credit"])]
     custs.sort(key=lambda c: c["total"], reverse=True)
     show_buckets = [b for b in BUCKETS if b != "No Due Date"] + \
                    (["No Due Date"] if any(c["buckets"].get("No Due Date") for c in custs) else [])
-    totals = {b: sum(c["buckets"].get(b, 0.0) for c in custs) for b in show_buckets}
-    grand = sum(c["total"] for c in custs)
-    overdue = sum(c["overdue"] for c in custs)
+    totals = {b: round(sum(c["buckets"].get(b, 0.0) for c in custs), 2) for b in show_buckets}
+    grand = round(sum(c["total"] for c in custs), 2)
+    overdue = round(sum(c["overdue"] for c in custs), 2)
+    credit = round(sum(c["credit"] for c in custs), 2)
     return dict(customers=custs, buckets=show_buckets, totals=totals,
-                grand=grand, overdue=overdue)
+                grand=grand, overdue=overdue, credit=credit, balance=round(grand - credit, 2))
 
 
 def ageing_summary(report_date=None):
@@ -407,19 +445,19 @@ def ageing_summary(report_date=None):
     out = {}
     for ccy in ("EGP", "USD"):
         sub = [r for r in rows if r["currency"] == ccy]
-        out[ccy] = {b: sum(r["net"] for r in sub if r["bucket"] == b) for b in BUCKETS}
-        out[ccy]["_total"] = sum(r["net"] for r in sub)
+        out[ccy] = {b: round(sum(r["net"] for r in sub if r["bucket"] == b), 2) for b in BUCKETS}
+        out[ccy]["_total"] = round(sum(r["net"] for r in sub), 2)
     return out
 
 
-def collections_summary():
-    rows = db.session.query(Collection.currency,
-                            func.coalesce(func.sum(Collection.amount), 0),
-                            func.count(Collection.id)).group_by(Collection.currency).all()
-    m = {"EGP": dict(amount=0.0, count=0), "USD": dict(amount=0.0, count=0)}
-    for ccy, amt, cnt in rows:
-        if ccy in m:
-            m[ccy] = dict(amount=float(amt), count=cnt)
+def collections_summary(report_date=None):
+    """Money collected up to a date and how many receipts brought it in (reversed receipts are taken out)."""
+    from receipts import cash_movements
+    m = {ccy: dict(amount=0.0, count=0) for ccy in CURRENCIES}
+    for _on, r, amt in cash_movements(None, report_date or date.today()):
+        if r.currency in m:
+            m[r.currency]["amount"] = round(m[r.currency]["amount"] + float(amt), 2)
+            m[r.currency]["count"] += 1 if amt > 0 else -1
     return m
 
 
@@ -504,25 +542,25 @@ def egp_equivalent(report_date=None):
 
 # ---------------- Monthly collections by method ----------------
 def collections_by_month():
-    """Return per-currency {month: {method: amount, _total: amount}} plus method list."""
-    from models import Collection
-    rows = Collection.query.all()
-    methods = ["Cash", "Cheque", "Bank Transfer", "Card", "Other"]
-    out = {"EGP": {}, "USD": {}}
-    for c in rows:
-        ccy = c.currency if c.currency in out else "EGP"
-        m = (c.collected_on.strftime("%Y-%m") if c.collected_on else "unknown")
-        meth = c.method if c.method in methods else "Other"
-        bucket = out[ccy].setdefault(m, {mm: 0.0 for mm in methods})
-        bucket[meth] += float(c.amount or 0)
+    """Return per-currency {month: {method: amount, _total: amount}} plus method list. Full receipts, money on
+    account included; a reversal is a minus in the month it was reversed."""
+    from receipts import METHODS, cash_movements
+    methods = list(METHODS)
+    out = {ccy: {} for ccy in CURRENCIES}
+    for on, r, amt in cash_movements():
+        if r.currency not in out:
+            continue
+        meth = r.method if r.method in methods else "Other"
+        bucket = out[r.currency].setdefault(on.strftime("%Y-%m"), {mm: 0.0 for mm in methods})
+        bucket[meth] = round(bucket[meth] + float(amt), 2)
     # add totals per month
-    totals = {"EGP": {mm: 0.0 for mm in methods}, "USD": {mm: 0.0 for mm in methods}}
+    totals = {ccy: {mm: 0.0 for mm in methods} for ccy in CURRENCIES}
     for ccy in out:
         for m, d in out[ccy].items():
-            d["_total"] = sum(d[mm] for mm in methods)
+            d["_total"] = round(sum(d[mm] for mm in methods), 2)
             for mm in methods:
-                totals[ccy][mm] += d[mm]
-        totals[ccy]["_total"] = sum(totals[ccy][mm] for mm in methods)
+                totals[ccy][mm] = round(totals[ccy][mm] + d[mm], 2)
+        totals[ccy]["_total"] = round(sum(totals[ccy][mm] for mm in methods), 2)
     return dict(data=out, methods=methods, totals=totals)
 
 
@@ -567,36 +605,44 @@ def _last_contact_map():
     return m
 
 
-def _broken_promises():
-    """customer_ids who promised to pay by a date now passed."""
-    from models import CallTask
-    today = date.today()
-    out = set()
-    for t in CallTask.query.filter(CallTask.outcome == "promise_to_pay").all():
-        if t.promise_date and t.promise_date < today:
-            out.add(t.customer_id)
+def _payments_by_customer():
+    from receipts import live_receipts, NOT_CASH
+    out = {}
+    for r in live_receipts():
+        if r.origin not in NOT_CASH and r.amount > 0:
+            out.setdefault(r.customer_id, []).append((r.received_on, float(r.amount)))
     return out
 
 
+def promise_kept(task, payments):
+    """Kept: at least 95% of the promised amount (any payment, where no amount was given) came in between the call
+    and three days after the promised date."""
+    if not task.promise_date:
+        return False
+    start = task.last_contact or (task.created_at.date() if task.created_at else task.promise_date)
+    paid = sum(a for on, a in payments.get(task.customer_id, []) if start <= on <= task.promise_date + timedelta(days=3))
+    return paid > 0 and paid >= 0.95 * float(task.promise_amount or 0)
+
+
+def _broken_promises(report_date=None):
+    """customer_ids whose latest promise to pay has passed without the money coming in."""
+    from models import CallTask
+    today = report_date or date.today()
+    latest = {}
+    for t in CallTask.query.filter(CallTask.outcome == "promise_to_pay", CallTask.promise_date.isnot(None)).order_by(CallTask.id).all():
+        latest[t.customer_id] = t
+    payments = _payments_by_customer()
+    return {cid for cid, t in latest.items() if t.promise_date < today and not promise_kept(t, payments)}
+
+
 def _over_limit_customers(report_date=None):
-    """customer_ids whose machine or parts outstanding exceeds their credit limit."""
-    from models import Customer
-    rows = instalment_rows(report_date=report_date)
-    machine = {}
-    parts = {}
-    for r in rows:
-        if r["state"] != "open" or r["net"] <= 0:
-            continue
-        if r["account_type"] == "PARTS":
-            parts[r["customer_id"]] = parts.get(r["customer_id"], 0) + r["net"]
-        else:
-            machine[r["customer_id"]] = machine.get(r["customer_id"], 0) + r["net"]
+    """customer_ids whose machine or parts debt exceeds their credit limit."""
+    owed = limit_positions(report_date)
     out = set()
     for c in Customer.query.all():
-        if c.credit_limit and machine.get(c.id, 0) > float(c.credit_limit):
-            out.add(c.id)
-        if c.parts_credit_limit and parts.get(c.id, 0) > float(c.parts_credit_limit):
-            out.add(c.id)
+        for kind, limit in (("MACHINE", c.credit_limit), ("PARTS", c.parts_credit_limit)):
+            if limit is not None and owed.get((c.id, kind), 0) > float(limit):
+                out.add(c.id)
     return out
 
 
@@ -628,7 +674,6 @@ def collection_priority(report_date=None, strategy=None, owner_id=None):
     If owner_id is given, only that ledger owner's customers are considered."""
     report_date = report_date or date.today()
     w = CALL_STRATEGIES[strategy or get_strategy()]
-    fx = get_fx()
     rows = instalment_rows(report_date=report_date)
 
     from models import Customer
@@ -644,18 +689,20 @@ def collection_priority(report_date=None, strategy=None, owner_id=None):
             continue
         a = agg.setdefault(r["customer_id"], dict(
             customer_id=r["customer_id"], cust_ref=r["cust_ref"], customer=r["customer"],
-            account_no=r["account_no"], currency=r["currency"], phone=None,
+            account_no=r["account_no"], amounts={}, phone=None,
             overdue=0.0, unsecured=0.0, oldest=0))
-        a["overdue"] += r["net"]
+        a["amounts"][r["currency"]] = round(a["amounts"].get(r["currency"], 0.0) + r["net"], 2)
+        value = in_currency(r["net"], r["currency"], "EGP")      # only to rank customers against each other
+        a["overdue"] += value
         if (r["security"] or "").lower().startswith("unsec"):
-            a["unsecured"] += r["net"]
+            a["unsecured"] += value
         if r["days_overdue"] and r["days_overdue"] > a["oldest"]:
             a["oldest"] = r["days_overdue"]
 
     if not agg:
         return []
     last = _last_contact_map()
-    broken = _broken_promises()
+    broken = _broken_promises(report_date)
     over_limit = _over_limit_customers(report_date)
     guar_due = _guarantee_due_soon()
     broken_resched = _broken_reschedule(report_date)
@@ -665,7 +712,7 @@ def collection_priority(report_date=None, strategy=None, owner_id=None):
     phones = {c.id: c.phone for c in Customer.query.all()}
 
     def egp_eq(a):
-        return a["overdue"] * (fx if a["currency"] == "USD" else 1)
+        return a["overdue"]
 
     max_amt = max(egp_eq(a) for a in agg.values()) or 1
     out = []
@@ -712,10 +759,18 @@ def collection_priority(report_date=None, strategy=None, owner_id=None):
     return out
 
 
+WEEKENDS = {"fri_sat": ("Friday and Saturday", (4, 5)), "fri": ("Friday only", (4,)), "sat_sun": ("Saturday and Sunday", (5, 6))}
+
+
+def is_working_day(d):
+    """The working week set in Settings: Sunday to Thursday unless changed."""
+    return d.weekday() not in WEEKENDS.get(get_call_setting("weekend", "fri_sat"), WEEKENDS["fri_sat"])[1]
+
+
 def _business_days(start, n):
     days, d = [], start
     while len(days) < n:
-        if d.weekday() < 5:   # Mon-Fri
+        if is_working_day(d):
             days.append(d)
         d += timedelta(days=1)
     return days
@@ -773,7 +828,9 @@ def controller_scorecard(start=None, end=None):
     """Per-controller activity & effectiveness over a date window.
     Activity: calls assigned vs completed (coverage). Effectiveness: promises obtained,
     promises kept, cash collected in the window. Normalised so it can gate commission later."""
-    from models import CallTask, Collection, User
+    from models import CallTask, User
+    from receipts import cash_movements
+    payments = _payments_by_customer()
     end = end or date.today()
     start = start or (end - timedelta(days=30))
 
@@ -804,22 +861,14 @@ def controller_scorecard(start=None, end=None):
             r["contacted"] += 1
         if t.outcome == "promise_to_pay":
             r["promises"] += 1
-            # kept if a collection from that customer landed on/after the promise and >= promised amount-ish
-            if t.promise_date:
-                paid = Collection.query.filter(Collection.customer_id == t.customer_id,
-                                               Collection.collected_on >= t.created_at.date()
-                                               if t.created_at else start).all()
-                if paid:
-                    r["promises_kept"] += 1
+            if promise_kept(t, payments):
+                r["promises_kept"] += 1
 
-    # cash collected in window, attributed to the receiver
-    for c in Collection.query.filter(Collection.collected_on >= start,
-                                     Collection.collected_on <= end).all():
-        who = c.received_by or "(unknown)"
-        r = row(who)
-        r["collected"] += float(c.amount or 0)
-        cur = c.currency or "EGP"
-        r["collected_ccy"][cur] = r["collected_ccy"].get(cur, 0) + float(c.amount or 0)
+    # cash collected in window, attributed to the receiver; each currency on its own
+    for _on, c, amt in cash_movements(start, end):
+        r = row(c.received_by or "(unknown)")
+        r["collected"] += in_currency(float(amt), c.currency, "EGP")     # only for the order of the list
+        r["collected_ccy"][c.currency] = round(r["collected_ccy"].get(c.currency, 0) + float(amt), 2)
 
     out = []
     for key, r in stats.items():
@@ -836,7 +885,9 @@ def call_list_for(day, assigned_to=None, owner_id=None):
     """Pending calls scheduled for a day, enriched with current overdue + score, ordered.
     owner_id restricts to a controller's allocated ledger."""
     from models import CallTask, Customer
-    q = CallTask.query.filter(CallTask.scheduled_for == day, CallTask.status == "pending")
+    today = date.today()
+    when = CallTask.scheduled_for <= day if day == today else CallTask.scheduled_for == day     # missed calls stay on today's list
+    q = CallTask.query.filter(when, CallTask.status == "pending")
     if assigned_to:
         q = q.filter(CallTask.assigned_to == assigned_to)
     tasks = q.all()
@@ -847,8 +898,7 @@ def call_list_for(day, assigned_to=None, owner_id=None):
     out = []
     for t in tasks:
         p = pri.get(t.customer_id, {})
-        out.append(dict(task=t, cust=t.customer, overdue=p.get("overdue", 0),
-                        currency=p.get("currency", t.customer.currency), score=t.priority_score,
+        out.append(dict(task=t, cust=t.customer, amounts=p.get("amounts", {}), score=t.priority_score or 0,
                         level=p.get("level", 0), oldest=p.get("oldest", 0),
                         phone=t.customer.phone, broken=p.get("broken_promise", False),
                         reasons=p.get("reasons", []), over_limit=p.get("over_limit", False),
@@ -862,7 +912,7 @@ def log_call_outcome(task_id, outcome, user, promise_amount=None, promise_date=N
     """Record a call result and auto-schedule the appropriate follow-up."""
     from models import db, CallTask
     t = db.session.get(CallTask, task_id)
-    if not t:
+    if not t or t.status != "pending" or outcome not in OUTCOMES:
         return None
     today = date.today()
     t.status = "completed"
@@ -884,7 +934,7 @@ def log_call_outcome(task_id, outcome, user, promise_amount=None, promise_date=N
         follow = today + timedelta(days=7)
     # 'paid' -> no follow-up
     if follow:
-        while follow.weekday() >= 5:
+        while not is_working_day(follow):
             follow += timedelta(days=1)
         db.session.add(CallTask(customer_id=t.customer_id, scheduled_for=follow,
                                 priority_score=t.priority_score, status="pending",
@@ -1019,17 +1069,12 @@ def commission_report(date_from=None, date_to=None, controller=None, group_by="o
     ledger owner and the person who recorded the collection. Each controller's
     total = their owner-share (collections from their ledger) + their collector-
     share (collections they recorded). Currencies never combined."""
-    from models import Collection, Customer
+    from models import Customer
+    from receipts import paid_movements
     rates = get_commission_rates()
     targets = get_targets()
     names = owner_name_map()
     owner_of = {c.id: c.owner_id for c in Customer.query.all()}
-
-    q = Collection.query
-    if date_from:
-        q = q.filter(Collection.collected_on >= date_from)
-    if date_to:
-        q = q.filter(Collection.collected_on <= date_to)
 
     rep = {}   # name -> ccy -> {'owner':block, 'collector':block, 'total_commission'}
 
@@ -1040,10 +1085,10 @@ def commission_report(date_from=None, date_to=None, controller=None, group_by="o
                                     total_commission=0.0))
         return cc
 
-    for c in q.all():
-        ccy = c.currency if c.currency in ("EGP", "USD") else "EGP"
-        bucket = c.bucket_at_collection or "No Due Date"
-        amt = float(c.amount or 0)
+    for _on, c, r, paid in paid_movements(date_from, date_to):      # a reversed receipt takes its commission back
+        ccy = c.currency
+        bucket = c.bucket_at_collection if c.bucket_at_collection in rates else "No Due Date"
+        amt = float(paid)
         rate = rates.get(bucket, 0)
         comm = amt * rate / 100.0
         owner_share = get_owner_share(bucket) / 100.0
@@ -1085,15 +1130,16 @@ def commission_report(date_from=None, date_to=None, controller=None, group_by="o
 
     if controller:
         rep = {controller: rep.get(controller, {})}
+    rep = {who: byccy for who, byccy in rep.items() if byccy or controller}
     return dict(report=rep, rates=rates, order=COMMISSION_ORDER,
                 owner_share=get_owner_share(), collector_share=100.0 - get_owner_share(),
                 splits=owner_shares_by_bucket())
 
 
 def controllers_list():
-    """Distinct collectors seen on collections, plus all users."""
-    from models import Collection, User
-    a = {c.received_by for c in Collection.query.distinct(Collection.received_by).all() if c.received_by}
+    """Distinct collectors seen on receipts, plus all users."""
+    from models import Receipt, User
+    a = {r[0] for r in db.session.query(Receipt.received_by).distinct() if r[0]}
     b = {(u.full_name or u.username) for u in User.query.all()}
     return sorted(a | b)
 
@@ -1158,6 +1204,8 @@ def allocation_summary(report_date=None):
     owners = {c.id: c.owner_id for c in Customer.query.all()}
     out = {}
     for b in bals:
+        if not (b["total"] or b["credit"]):
+            continue
         oid = owners.get(b["customer_id"])
         key = names.get(oid, "(unallocated)") if oid else "(unallocated)"
         o = out.setdefault(key, dict(owner_id=oid, EGP=dict(n=0, total=0.0, overdue=0.0),
@@ -1172,7 +1220,7 @@ def allocation_summary(report_date=None):
 def controller_performance(date_from=None, date_to=None, report_date=None):
     """Per ledger owner: ledger size (outstanding/overdue), collections in the
     period from OWNED customers, recovery rate and commission. Per currency."""
-    from models import Collection, Customer
+    from models import Customer
     names = owner_name_map()
     owner_of = {c.id: c.owner_id for c in Customer.query.all()}
     comm = commission_report(date_from, date_to, group_by="owner")["report"]
@@ -1182,6 +1230,8 @@ def controller_performance(date_from=None, date_to=None, report_date=None):
     for b in customer_balances(report_date=report_date):
         oid = owner_of.get(b["customer_id"])
         who = names.get(oid, "(unallocated)") if oid else "(unallocated)"
+        if not (b["total"] or b["credit"]):
+            continue
         p = perf.setdefault(who, {"EGP": dict(customers=0, outstanding=0.0, overdue=0.0,
                                               collected=0.0, commission=0.0),
                                   "USD": dict(customers=0, outstanding=0.0, overdue=0.0,
@@ -1208,7 +1258,7 @@ def controller_performance(date_from=None, date_to=None, report_date=None):
 # ==================== Branding (white-label) & month helpers ====================
 DEFAULT_PRODUCT = "Collecta"
 DEFAULT_ORG = "Scientific Gate"
-VERSION = "1.0"
+VERSION = "2.0"
 
 
 def get_brand():
@@ -1332,19 +1382,22 @@ def legal_ledger(report_date=None):
         if b["customer_id"] not in legal:
             continue
         c = legal[b["customer_id"]]
+        if not (b["total"] or b["credit"]):
+            continue
         pct = float(c.provision_pct) if c.provision_pct is not None else default_pct
-        provision = b["total"] * pct / 100.0
+        owed = max(0.0, b["balance"])                # after any money on account
+        provision = round(owed * pct / 100.0, 2)
         ccy = b["currency"]
-        rows.append(dict(cust=c, currency=ccy, total=b["total"], overdue=b["overdue"],
+        rows.append(dict(cust=c, currency=ccy, total=owed, overdue=min(owed, b["overdue"]),
                          oldest=b["oldest"], pct=pct, provision=provision,
-                         net=b["total"] - provision,
+                         net=owed - provision,
                          stage=c.legal_stage, legal_date=c.legal_date, reason=c.legal_reason))
         t = totals[ccy]
         t["n"] += 1
-        t["gross"] += b["total"]
-        t["overdue"] += b["overdue"]
+        t["gross"] += owed
+        t["overdue"] += min(owed, b["overdue"])
         t["provision"] += provision
-        t["net"] += b["total"] - provision
+        t["net"] += owed - provision
     rows.sort(key=lambda x: x["total"], reverse=True)
     return dict(rows=rows, totals=totals)
 
@@ -1356,7 +1409,7 @@ def legal_summary(report_date=None):
 def legal_candidates(report_date=None, min_days=180):
     """Heavily overdue accounts not yet in legal — suggested for transfer."""
     from models import Customer
-    active = {c.id for c in Customer.query.filter(Customer.legal_status != "legal").all()}
+    active = {c.id for c in Customer.query.all() if c.legal_status != "legal"}
     out = []
     for b in customer_balances(report_date=report_date):
         if b["customer_id"] in active and b["overdue"] > 0 and b["oldest"] >= min_days:
@@ -1417,3 +1470,71 @@ def clear_org_logo():
     a = db.session.get(BrandAsset, "org_logo")
     if a:
         db.session.delete(a); db.session.commit()
+
+
+# ---------------- Machine accounts (sub-accounts of a customer) ----------------
+def next_machine_code(customer, reserved=()):
+    """Next sub-account code of a customer, e.g. EGP012-M02."""
+    from models import MachineAccount
+    prefix = f"{customer.cust_ref}-M"
+    taken = {m.code.upper() for m in MachineAccount.query.filter(MachineAccount.code.like(prefix + "%")).all()} | {r.upper() for r in reserved}
+    n = 1
+    while f"{prefix}{n:02d}".upper() in taken:
+        n += 1
+    return f"{prefix}{n:02d}"
+
+
+def machine_rows(customer_id, report_date=None):
+    """Each machine of a customer with what is still owed on it, plus one line per currency for debt that is not
+    linked to a machine. Totals always equal the customer's own balance."""
+    from models import MachineAccount
+    out = {m.id: dict(machine=m, currency=m.currency, total=0.0, overdue=0.0, paid=0.0, original=0.0, open=0)
+           for m in MachineAccount.query.filter_by(customer_id=customer_id).order_by(MachineAccount.code).all()}
+    for r in instalment_rows(report_date=report_date, customer_id=customer_id):
+        key = r["machine_id"] or (r["account_type"], r["currency"])
+        if not r["machine_id"] and not r["net"] and key not in out:
+            continue
+        a = out.setdefault(key, dict(machine=None, account_type=r["account_type"], currency=r["currency"], total=0.0,
+                                     overdue=0.0, paid=0.0, original=0.0, open=0))
+        a["total"] = round(a["total"] + r["net"], 2)
+        a["paid"] = round(a["paid"] + r["received"], 2)
+        a["original"] = round(a["original"] + r["original"], 2)
+        if r["net"]:
+            a["open"] += 1
+        if r["bucket"] in OVERDUE_BUCKETS:
+            a["overdue"] = round(a["overdue"] + r["net"], 2)
+    return list(out.values())
+
+
+# ---------------- Statement of account ----------------
+def statement(customer_id, currency, date_from=None, date_to=None):
+    """Every movement on a customer's account in one currency with a running balance. The closing balance is
+    the same figure as in the aged analysis for that date, after money on account."""
+    from models import Receipt
+    date_to = date_to or date.today()
+    moves = []
+    for i in Instalment.query.filter_by(customer_id=customer_id, currency=currency).all():
+        # A debt without a date raised was there when the ledger was loaded, so it belongs to the opening balance.
+        moves.append((i.date_raised or date.min, 0, i.inst_id, i.description or i.reference or "Instalment",
+                      float(i.original_amount), 0.0, i.due_date))
+        if i.closed_on and i.closed_amount:
+            moves.append((i.closed_on, 1, i.inst_id, f"{CLOSED.get(i.state, i.state)} {i.agreement_ref or ''}".strip(), 0.0, float(i.closed_amount), None))
+    for r in Receipt.query.filter_by(customer_id=customer_id, currency=currency).all():
+        amt = float(r.amount)
+        text = f"Receipt · {r.method}" if amt > 0 else "Refund"
+        text += f" · {r.cheque_number or r.txn_ref}" if (r.cheque_number or r.txn_ref) else ""
+        moves.append((r.received_on, 2, r.number, text, max(0.0, -amt), max(0.0, amt), None))
+        if r.reversed_on:
+            moves.append((r.reversed_on, 3, r.number, f"Reversed: {r.reverse_reason}", max(0.0, amt), max(0.0, -amt), None))
+    moves.sort(key=lambda m: (m[0], m[1], m[2]))
+    opening, bal, rows = 0.0, 0.0, []
+    for on, _k, ref, text, dr, cr, due in moves:
+        if on > date_to:
+            break
+        bal = round(bal + dr - cr, 2)
+        if date_from and on < date_from:
+            opening = bal
+            continue
+        rows.append(dict(date=(None if on == date.min else on), ref=ref, text=text, debit=dr, credit=cr, balance=bal, due=due))
+    return dict(rows=rows, opening=opening, closing=bal, debit=round(sum(r["debit"] for r in rows), 2),
+                credit=round(sum(r["credit"] for r in rows), 2))

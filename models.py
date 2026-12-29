@@ -1,4 +1,4 @@
-"""Database models for the Scientific Gate Credit Control System.
+"""Database models of Collecta.
 
 Currencies (EGP / USD) are kept strictly separate everywhere — balances are
 never summed across currencies. Net outstanding of an instalment is computed as
@@ -46,6 +46,9 @@ class Customer(db.Model):
     address = db.Column(db.Text)
     credit_limit = db.Column(db.Numeric(16, 2))                 # machine credit limit (null = not set)
     parts_credit_limit = db.Column(db.Numeric(16, 2))           # separate parts & accessories limit (null = not set)
+    name_en = db.Column(db.String(200))                         # second name, for e-invoices in TriB
+    tax_id = db.Column(db.String(30))                           # tax registration number, for e-invoices in TriB
+    trib_synced = db.Column(db.String(64))                      # fingerprint of what TriB last received
     clearance_override = db.Column(db.Boolean, default=False)    # CFO override of a NO-GO clearance
     clearance_override_by = db.Column(db.String(120))
     clearance_override_reason = db.Column(db.String(300))
@@ -61,10 +64,38 @@ class Customer(db.Model):
 
     owner = db.relationship("User", foreign_keys=[owner_id])
 
+    @property
+    def label(self):
+        """What the customer drop-downs show and search: number, name, second name."""
+        return " · ".join(x for x in (self.cust_ref, self.name, self.name_en) if x)
+
     instalments = db.relationship("Instalment", backref="customer", lazy=True,
                                   cascade="all, delete-orphan")
     collections = db.relationship("Collection", backref="customer", lazy=True)
     reminders = db.relationship("Reminder", backref="customer", lazy=True)
+
+
+class MachineAccount(db.Model):
+    """A sub-account of a customer: one machine (or one separate deal) in one currency."""
+    __tablename__ = "machine_accounts"
+    id = db.Column(db.Integer, primary_key=True)
+    code = db.Column(db.String(40), unique=True, nullable=False, index=True)    # e.g. EGP012-M02
+    customer_id = db.Column(db.Integer, db.ForeignKey("customers.id"), nullable=False, index=True)
+    currency = db.Column(db.String(3), nullable=False)
+    machine_model = db.Column(db.String(120))
+    serial_no = db.Column(db.String(80), index=True)
+    contract_ref = db.Column(db.String(120))
+    sold_on = db.Column(db.Date)
+    active = db.Column(db.Boolean, default=True)
+    notes = db.Column(db.String(300))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    trib_synced = db.Column(db.String(64))
+
+    customer = db.relationship("Customer", backref=db.backref("machines", lazy=True, order_by="MachineAccount.code"))
+
+    @property
+    def label(self):
+        return " · ".join(x for x in (self.code, self.machine_model, f"S/N {self.serial_no}" if self.serial_no else "", self.currency) if x)
 
 
 class Instalment(db.Model):
@@ -87,12 +118,59 @@ class Instalment(db.Model):
     linked_id = db.Column(db.Integer)               # source/target instalment id for conversion/reschedule
     origin = db.Column(db.String(12), default="original")  # original / conversion / reschedule / machine
     agreement_ref = db.Column(db.String(120))       # hard-copy agreement / contract reference
+    machine_id = db.Column(db.Integer, db.ForeignKey("machine_accounts.id"), index=True)
+    closed_on = db.Column(db.Date)                  # when it was converted / rescheduled / cancelled
+    closed_amount = db.Column(db.Numeric(16, 2))    # how much of it that closed (anything already paid stays paid)
+    trib_invoice = db.Column(db.String(40), index=True)   # number of the TriB invoice this debt belongs to
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     payments = db.relationship("Collection", backref="instalment", lazy=True)
+    machine = db.relationship("MachineAccount", backref=db.backref("instalments", lazy=True))
+
+
+class Receipt(db.Model):
+    """One record per receipt, for the full amount received. Its split over instalments is in Collection;
+    whatever is not split is money held on account."""
+    __tablename__ = "receipts"
+    id = db.Column(db.Integer, primary_key=True)
+    number = db.Column(db.String(40), unique=True, nullable=False, index=True)   # never reused, also the number TriB sees
+    customer_id = db.Column(db.Integer, db.ForeignKey("customers.id"), nullable=False, index=True)
+    machine_id = db.Column(db.Integer, db.ForeignKey("machine_accounts.id"))
+    account_type = db.Column(db.String(10), default="MACHINE")
+    currency = db.Column(db.String(3), nullable=False)
+    amount = db.Column(db.Numeric(16, 2), nullable=False)       # negative only for a refund made in TriB
+    method = db.Column(db.String(30))
+    received_on = db.Column(db.Date, nullable=False, index=True)
+    txn_ref = db.Column(db.String(60))
+    cheque_number = db.Column(db.String(40), index=True)
+    cheque_bank = db.Column(db.String(120))
+    cheque_due_date = db.Column(db.Date)
+    received_by = db.Column(db.String(80))
+    comments = db.Column(db.String(300))
+    origin = db.Column(db.String(12), default="collecta")       # collecta / trib / opening / credit / import
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    # ---- reversal: the receipt stays on record, dated both ways ----
+    reversed_on = db.Column(db.Date, index=True)
+    reversed_by = db.Column(db.String(80))
+    reverse_reason = db.Column(db.String(200))
+    reversed_at = db.Column(db.DateTime)
+    # ---- TriB ----
+    trib_status = db.Column(db.String(12), index=True)          # queued / waiting / approved / rejected / withdrawn / reversal / reversed / error
+    trib_message = db.Column(db.String(300))
+    form_key = db.Column(db.String(40), index=True)             # one per form shown, so a double click saves one receipt
+    trib_key = db.Column(db.String(60), index=True)             # number of the TriB document behind a receipt that came from TriB
+
+    customer = db.relationship("Customer", backref=db.backref("receipts", lazy=True))
+    machine = db.relationship("MachineAccount")
+    lines = db.relationship("Collection", backref="receipt", lazy=True)
+
+    @property
+    def live(self):
+        return self.reversed_on is None
 
 
 class Collection(db.Model):
+    """The part of a receipt that paid one instalment."""
     __tablename__ = "collections"
     id = db.Column(db.Integer, primary_key=True)
     customer_id = db.Column(db.Integer, db.ForeignKey("customers.id"), nullable=False, index=True)
@@ -105,6 +183,9 @@ class Collection(db.Model):
     received_by = db.Column(db.String(80))          # credit controller who collected
     comments = db.Column(db.String(300))
     bucket_at_collection = db.Column(db.String(20))  # ageing bucket when the payment was received
+    receipt_id = db.Column(db.Integer, db.ForeignKey("receipts.id"), index=True)
+    applied_on = db.Column(db.Date, index=True)      # when it was set against the instalment (later than the receipt for money on account)
+    reversed_on = db.Column(db.Date, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -239,8 +320,8 @@ class Guarantee(db.Model):
 
 
 class AccountCredit(db.Model):
-    """Unallocated credit held on account when a receipt exceeds the open balance.
-    Kept strictly per customer, per account (Machine/Parts) and per currency."""
+    """No longer used: money on account is now the part of a receipt that is not split. Old balances are moved
+    into receipts when the database is brought up to date (see upgrade.py)."""
     __tablename__ = "account_credits"
     id = db.Column(db.Integer, primary_key=True)
     customer_id = db.Column(db.Integer, db.ForeignKey("customers.id"), index=True, nullable=False)
@@ -265,3 +346,26 @@ class Approval(db.Model):
     summary = db.Column(db.String(255))
     payload = db.Column(db.Text)                     # JSON detail for the action
     reason = db.Column(db.String(255))
+
+
+class TribEvent(db.Model):
+    """News from TriB, kept exactly as it came, with what Collecta did about it."""
+    __tablename__ = "trib_events"
+    id = db.Column(db.Integer, primary_key=True, autoincrement=False)   # TriB's own event number
+    kind = db.Column(db.String(30), nullable=False)
+    data = db.Column(db.Text)
+    result = db.Column(db.String(300))
+    attention = db.Column(db.Boolean, default=False, index=True)
+    received_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class LedgerFile(db.Model):
+    """A full-ledger upload waiting for confirmation, or the backup taken just before a ledger was replaced."""
+    __tablename__ = "ledger_files"
+    id = db.Column(db.Integer, primary_key=True)
+    kind = db.Column(db.String(10), nullable=False, index=True)     # upload / backup
+    filename = db.Column(db.String(200))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_by = db.Column(db.String(120))
+    note = db.Column(db.Text)
+    data = db.Column(db.LargeBinary)

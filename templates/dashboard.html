@@ -15,9 +15,9 @@
 <h6 class="text-muted mt-2">{{ 'EGP — Egyptian Pounds' if ccy=='EGP' else 'USD — US Dollars' }}</h6>
 <div class="row g-3 mb-3">
   <div class="col-md-3"><div class="card kpi shadow-sm"><div class="card-body">
-    <div class="text-muted small">Total Outstanding</div><div class="val" style="color:{{colour}}"><a class="kpi-link" href="{{ url_for('ledger', ccy=ccy) }}" title="View all {{ ccy }} instalments">{{ k.total|money(ccy) }}</a></div></div></div></div>
+    <div class="text-muted small">Total Outstanding</div><div class="val" style="color:{{colour}}"><a class="kpi-link" href="{{ url_for('ledger', ccy=ccy, as_at=as_at) }}" title="View all {{ ccy }} instalments">{{ k.total|money(ccy) }}</a></div>{% if k.credit %}<div class="small text-muted">{{ k.credit|money }} on account · balance {{ k.balance|money }}</div>{% endif %}</div></div></div>
   <div class="col-md-3"><div class="card kpi shadow-sm"><div class="card-body">
-    <div class="text-muted small">Overdue</div><div class="val text-danger"><a class="kpi-link" href="{{ url_for('ledger', ccy=ccy, status='OVERDUE') }}" title="View overdue {{ ccy }} instalments">{{ k.overdue|money(ccy) }}</a></div></div></div></div>
+    <div class="text-muted small">Overdue</div><div class="val text-danger"><a class="kpi-link" href="{{ url_for('ledger', ccy=ccy, status='OVERDUE', as_at=as_at) }}" title="View overdue {{ ccy }} instalments">{{ k.overdue|money(ccy) }}</a></div></div></div></div>
   <div class="col-md-3"><div class="card kpi shadow-sm"><div class="card-body">
     <div class="text-muted small">Overdue %</div><div class="val text-warning">{{ '%.1f'|format(k.overdue_pct) }}%</div></div></div></div>
   <div class="col-md-3"><div class="card kpi shadow-sm"><div class="card-body">
@@ -27,11 +27,11 @@
 <div class="row g-3 mb-3">
   <div class="col-md-4"><div class="card shadow-sm"><div class="card-body py-2">
     <div class="text-muted small">🏭 Machine — outstanding</div>
-    <div class="fw-bold" style="color:{{colour}};font-size:1.15rem;"><a class="kpi-link" href="{{ url_for('ledger', ccy=ccy, type='MACHINE') }}">{{ t.MACHINE.total|money(ccy) }}</a></div>
+    <div class="fw-bold" style="color:{{colour}};font-size:1.15rem;"><a class="kpi-link" href="{{ url_for('ledger', ccy=ccy, type='MACHINE', as_at=as_at) }}">{{ t.MACHINE.total|money(ccy) }}</a></div>
     <div class="small text-danger">Overdue {{ t.MACHINE.overdue|money(ccy) }}</div></div></div></div>
   <div class="col-md-4"><div class="card shadow-sm"><div class="card-body py-2">
     <div class="text-muted small">🔧 Parts &amp; Accessories — outstanding</div>
-    <div class="fw-bold" style="color:{{colour}};font-size:1.15rem;"><a class="kpi-link" href="{{ url_for('ledger', ccy=ccy, type='PARTS') }}">{{ t.PARTS.total|money(ccy) }}</a></div>
+    <div class="fw-bold" style="color:{{colour}};font-size:1.15rem;"><a class="kpi-link" href="{{ url_for('ledger', ccy=ccy, type='PARTS', as_at=as_at) }}">{{ t.PARTS.total|money(ccy) }}</a></div>
     <div class="small text-danger">Overdue {{ t.PARTS.overdue|money(ccy) }}</div></div></div></div>
   <div class="col-md-4"><div class="card shadow-sm" style="border:2px solid {{colour}};"><div class="card-body py-2">
     <div class="text-muted small">Combined ({{ ccy }})</div>
@@ -47,7 +47,7 @@
       <div class="val" style="color:#1f3864;">{{ eq.total|money('EGP') }}</div></div>
     <div class="text-end"><div class="text-muted small">Overdue (EGP-eq)</div>
       <div class="val text-danger">{{ eq.overdue|money('EGP') }}</div></div>
-    <div class="text-muted small">Set the USD→EGP rate in <a href="{{ url_for('settings') if current_user.is_admin else '#' }}">Settings</a>. Native EGP and USD figures above remain unconverted.</div>
+    <div class="text-muted small">Set the USD→EGP rate in <a href="{{ url_for('settings') if can('settings') else '#' }}">Settings</a>. Native EGP and USD figures above remain unconverted.</div>
   </div>
 </div>
 

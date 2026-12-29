@@ -1,0 +1,29 @@
+{% extends "base.html" %}{% block title %}TriB link{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3"><h4 class="mb-0" style="color:#1f3864;">TriB link</h4>
+{% if on %}<form method="post" action="{{ url_for('trib_sync') }}" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Working…'"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;">Update now</button></form>{% endif %}</div>
+{% if on %}
+<div class="alert alert-light border py-2">Connected to <b><bdi>{{ company }}</bdi></b>. Receipts dated from <b>{{ start }}</b> go to treasury by themselves.
+ {% if last %}Last update {{ (last + utc_offset).strftime('%d %b %Y %H:%M') }}.{% else %}Not updated yet.{% endif %}</div>
+{% if error %}<div class="alert alert-warning py-2">Last problem: {{ error }}</div>{% endif %}
+{% else %}<div class="alert alert-light border py-2">The link is switched off. When it is on, treasury approves your receipts in TriB, invoices raised in TriB open here by themselves, and the two ledgers are compared every day.</div>{% endif %}
+
+{% if history %}<div class="card shadow-sm mb-3"><div class="card-body table-responsive"><h6>Balances compared with TriB</h6><table class="table table-sm"><thead><tr><th>As at</th><th>Sent</th><th>Currency</th><th class="money">TriB should be</th><th class="money">Collecta</th><th class="money">Difference</th><th>Customers that differ</th></tr></thead><tbody>
+{% for h in history %}{% for ccy, t in h.totals.items() %}<tr><td>{{ h.as_of }}</td><td class="small">{{ h.at }}</td><td>{{ ccy }}</td><td class="money">{{ t.expected|money }}</td><td class="money">{{ t.collecta|money }}</td><td class="money fw-bold {{ 'text-danger' if t.difference|float else 'text-success' }}">{{ t.difference|money }}</td><td>{{ h.differences if loop.first else '' }}</td></tr>{% endfor %}{% endfor %}</tbody></table></div></div>{% endif %}
+
+{% if plans %}<div class="card shadow-sm mb-3"><div class="card-body table-responsive"><h6>Machine invoices waiting for their instalment plan</h6><table class="table table-sm"><tbody>{% for i in plans %}<tr><td>{{ i.trib_invoice }}</td><td><a href="{{ url_for('customer_detail', cid=i.customer_id) }}"><bdi>{{ i.customer.name }}</bdi></a></td><td>{{ i.date_raised }}</td><td class="money">{{ i.original_amount|money(i.currency) }}</td><td class="text-end">{% if can('customer_edit') %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('invoice_plan', iid=i.id) }}">Set the plan</a>{% endif %}</td></tr>{% endfor %}</tbody></table></div></div>{% endif %}
+
+{% if waiting %}<div class="card shadow-sm mb-3"><div class="card-body table-responsive"><h6>Receipts on their way</h6><table class="table table-sm"><tbody>{% for r in waiting %}<tr class="{{ 'table-danger' if r.trib_status=='error' }}"><td><a href="{{ url_for('receipt_view', rid=r.id) }}">{{ r.number }}</a></td><td>{{ r.received_on }}</td><td><bdi>{{ r.customer.name }}</bdi></td><td class="money">{{ r.amount|money(r.currency) }}</td><td>{{ trib_labels.get(r.trib_status) }}</td><td class="small">{{ r.trib_message or '' }}</td></tr>{% endfor %}</tbody></table></div></div>{% endif %}
+
+{% if events %}<div class="card shadow-sm mb-3"><div class="card-body table-responsive"><h6>News from TriB</h6><table class="table table-sm"><tbody>{% for e in events %}<tr class="{{ 'table-warning' if e.attention }}"><td class="small text-nowrap">{{ (e.received_at + utc_offset).strftime('%d %b %H:%M') if e.received_at }}</td><td><bdi>{{ e.result }}</bdi></td><td class="text-end">{% if e.attention %}<form method="post" action="{{ url_for('trib_event_done', eid=e.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-secondary">Done</button></form>{% endif %}</td></tr>{% endfor %}</tbody></table></div></div>{% endif %}
+
+{% if can('trib_link') %}<div class="card shadow-sm"><div class="card-body"><h6>Settings</h6>
+<form method="post" action="{{ url_for('trib_settings') }}" class="row g-2 align-items-end" autocomplete="off"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <div class="col-md-4"><label class="form-label small">TriB address</label><input class="form-control form-control-sm" name="url" value="{{ url }}" placeholder="https://" required></div>
+  <div class="col-md-5"><label class="form-label small">Access key {% if has_key %}<span class="text-muted">(saved; leave blank to keep)</span>{% endif %}</label><input type="password" class="form-control form-control-sm" name="key" autocomplete="new-password" {{ 'required' if not has_key }}></div>
+  <div class="col-auto"><button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;">{{ 'Test and save' if on else 'Connect' }}</button></div></form>
+  <div class="form-text">In TriB: gear, Collecta link, switch it on, choose the start date and create an access key.</div>
+  {% if on %}<div class="d-flex gap-4 mt-3 flex-wrap"><form method="post" action="{{ url_for('trib_balances') }}" class="d-flex gap-2 align-items-end"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><div><label class="form-label small mb-0">Send the balances again as at</label><input type="date" class="form-control form-control-sm" name="as_of" required max="{{ today() }}"></div><button class="btn btn-sm btn-outline-secondary">Send</button></form>
+  <form method="post" action="{{ url_for('trib_settings') }}" class="align-self-end" onsubmit="return confirm('Switch the TriB link off?')"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="off"><button class="btn btn-sm btn-outline-danger">Switch off</button></form></div>{% endif %}
+</div></div>{% endif %}
+{% endblock %}

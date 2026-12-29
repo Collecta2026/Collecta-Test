@@ -1,26 +1,27 @@
-"""Scientific Gate — Credit Control System (web app, Neon Postgres backend).
+"""Collecta — credit control and collections (Flask, Neon Postgres).
 
-Features:
-  * Multi-user login (Flask-Login)
-  * Dashboard (per-currency KPIs, ageing, top 10)  — EGP & USD kept separate
-  * Debtors ledger with live net balances and ageing buckets
-  * Weekly collections entry (transaction ref + method)
-  * New customer / new instalment entry (account no., dates, references)
-  * Customer contacts, phone/email, and CREDIT LIMIT (with over-limit flag)
-  * Customer SEARCH by account number or name
-  * 4-LEVEL reminder letters (printable) + reminder log
-  * REPORT WRITER (flexible filters + CSV export; canned reports)
+  * Customers with several machines (one sub-account each) in EGP and USD, never mixed
+  * One record per receipt, split oldest first, the rest on account, and reversible
+  * Ledger, ageing, statements, reminder letters, calls, commission, legal, approvals
+  * The connection to TriB (trib.py), receipts and machines (web.py), the ledger upload (fullledger.py)
 """
 import csv
 import io
 import os
+import re
 import json
+import logging
+import secrets
+import time
 from functools import wraps
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from dotenv import load_dotenv
 load_dotenv()
+if hasattr(time, "tzset"):                            # "today" is the day in Egypt, not in the data centre
+    os.environ.setdefault("TZ", "Africa/Cairo")
+    time.tzset()
 
 from flask import (Flask, render_template, request, redirect, url_for, flash,
                    Response, abort, session)
@@ -28,19 +29,14 @@ from flask_login import (LoginManager, login_user, logout_user, login_required,
                          current_user)
 from sqlalchemy import or_
 
-from models import (db, User, Customer, Instalment, Collection, Reminder,
-                    Setting, get_setting, set_setting, CallTask)
+from models import (db, User, Customer, Instalment, MachineAccount, Reminder,
+                    get_setting, set_setting, CallTask)
+import receipts as rc
 import services as svc
+import trib
 import emailer
 
-
-def admin_required(f):
-    @wraps(f)
-    def wrapper(*a, **kw):
-        if not current_user.is_authenticated or not current_user.is_admin:
-            abort(403)
-        return f(*a, **kw)
-    return wrapper
+MIN_PASSWORD = 8
 
 
 ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
@@ -66,11 +62,7 @@ def parse_date(s):
     return datetime.strptime(s, "%Y-%m-%d").date()
 
 
-def parse_money(s):
-    try:
-        return Decimal(str(s).replace(",", "").strip())
-    except (InvalidOperation, AttributeError):
-        return None
+parse_money = rc.money
 
 
 def report_download(export, title, headers, rows, base):
@@ -85,60 +77,8 @@ def report_download(export, title, headers, rows, base):
     buf = io.StringIO(); w = csv.writer(buf); w.writerow(headers)
     for r in rows:
         w.writerow(r)
-    return Response(buf.getvalue(), mimetype="text/csv",
+    return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",   # the mark makes Excel read Arabic
                     headers={"Content-Disposition": f"attachment; filename={base}.csv"})
-
-
-def _ensure_schema(db):
-    """Safe, additive migrations: add new columns to existing tables if missing.
-    Never drops or alters existing data."""
-    from sqlalchemy import inspect, text
-    try:
-        insp = inspect(db.engine)
-        tables = insp.get_table_names()
-        if "users" in tables:
-            cols = [c["name"] for c in insp.get_columns("users")]
-            if "email" not in cols:
-                db.session.execute(text("ALTER TABLE users ADD COLUMN email VARCHAR(200)"))
-                db.session.commit()
-        if "instalments" in tables:
-            icols = [c["name"] for c in insp.get_columns("instalments")]
-            if "account_type" not in icols:
-                db.session.execute(text("ALTER TABLE instalments ADD COLUMN account_type VARCHAR(10)"))
-                db.session.execute(text("UPDATE instalments SET account_type='MACHINE' WHERE account_type IS NULL"))
-                db.session.commit()
-            add_cols = [
-                ("orig_fx_rate", "NUMERIC(12,4)"),
-                ("state", "VARCHAR(12)"),
-                ("converted_rate", "NUMERIC(12,4)"),
-                ("linked_id", "INTEGER"),
-                ("origin", "VARCHAR(12)"),
-                ("agreement_ref", "VARCHAR(120)"),
-            ]
-            icols = [c["name"] for c in insp.get_columns("instalments")]
-            for col, typ in add_cols:
-                if col not in icols:
-                    db.session.execute(text(f"ALTER TABLE instalments ADD COLUMN {col} {typ}"))
-                    db.session.commit()
-            # backfill sensible defaults
-            db.session.execute(text("UPDATE instalments SET state='open' WHERE state IS NULL"))
-            db.session.execute(text("UPDATE instalments SET origin='original' WHERE origin IS NULL"))
-            db.session.commit()
-        if "customers" in tables:
-            ccols = [c["name"] for c in insp.get_columns("customers")]
-            if "parts_credit_limit" not in ccols:
-                db.session.execute(text("ALTER TABLE customers ADD COLUMN parts_credit_limit NUMERIC(16,2)"))
-                db.session.commit()
-            ccols = [c["name"] for c in insp.get_columns("customers")]
-            for col, typ in [("clearance_override", "BOOLEAN"),
-                             ("clearance_override_by", "VARCHAR(120)"),
-                             ("clearance_override_reason", "VARCHAR(300)"),
-                             ("clearance_override_at", "TIMESTAMP")]:
-                if col not in ccols:
-                    db.session.execute(text(f"ALTER TABLE customers ADD COLUMN {col} {typ}"))
-                    db.session.commit()
-    except Exception:
-        db.session.rollback()
 
 
 def create_app():
@@ -147,7 +87,9 @@ def create_app():
     _tpl = 'templates' if os.path.isdir(os.path.join(_base, 'templates')) else '.'
     _stc = 'static' if os.path.isdir(os.path.join(_base, 'static')) else '.'
     app = Flask(__name__, template_folder=_tpl, static_folder=_stc, static_url_path='/static')
-    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-me-in-production")
+    app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", MAX_CONTENT_LENGTH=16 * 1024 * 1024,
+                      MAX_FORM_MEMORY_SIZE=16 * 1024 * 1024,
+                      SESSION_COOKIE_SECURE=bool(os.environ.get("RENDER")), REMEMBER_COOKIE_HTTPONLY=True)
     # Neon connection string, e.g.
     # postgresql+psycopg://user:pass@ep-xxx.eu-central-1.aws.neon.tech/neondb?sslmode=require
     uri = os.environ.get("DATABASE_URL", "sqlite:///credit_control.db")
@@ -166,13 +108,16 @@ def create_app():
 
     db.init_app(app)
     with app.app_context():
-        try:
-            db.create_all()          # ensure empty tables exist (Neon or SQLite)
-            _ensure_schema(db)       # additive column migrations (safe)
-            import permissions as _perms
-            _perms.seed_matrix()     # seed the permission matrix on first run
-        except Exception:
-            pass
+        import upgrade
+        import permissions as _perms
+        upgrade.run()                # new tables and columns, and the one-off data steps
+        _perms.seed_matrix()         # seed the permission matrix on first run
+        # Sign-in cookies are signed with this key. Without one in the environment, a random one is kept in the database.
+        key = os.environ.get("SECRET_KEY") or get_setting("secret_key")
+        if not key:
+            key = secrets.token_hex(32)
+            set_setting("secret_key", key)
+        app.config["SECRET_KEY"] = key
     login = LoginManager(app)
     login.login_view = "login"
 
@@ -184,7 +129,9 @@ def create_app():
     @app.template_filter("money")
     def money(v, ccy=""):
         try:
-            return f"{float(v):,.0f} {ccy}".strip()
+            v = round(float(v), 2) + 0.0
+            text = f"{v:,.0f}" if v == int(v) else f"{v:,.2f}"      # piasters are shown when there are any
+            return f"{text} {ccy}".strip()
         except (TypeError, ValueError):
             return "-"
 
@@ -201,9 +148,57 @@ def create_app():
             brand = svc.get_brand()
         except Exception:
             brand = {"product": svc.DEFAULT_PRODUCT, "org": svc.DEFAULT_ORG}
-        return dict(fx_rate=fx, email_ready=_email_ready(),
+        return dict(fx_rate=fx, csrf_token=csrf_token, form_key=lambda: secrets.token_hex(16), trib_on=trib.is_on(),
+                    trib_labels=trib.STATUS_LABELS, CURRENCIES=svc.CURRENCIES, WEEKENDS=svc.WEEKENDS, email_ready=_email_ready(),
                     product_name=brand["product"], org_name=brand["org"],
                     app_version=svc.VERSION, has_org_logo=svc.has_org_logo())
+
+    # ---- every form carries a secret of the session, so another website cannot submit one for a signed-in user ----
+    def csrf_token():
+        if "csrf" not in session:
+            session["csrf"] = secrets.token_hex(32)
+        return session["csrf"]
+
+    @app.before_request
+    def _csrf_guard():
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            sent = request.form.get("_csrf") or request.headers.get("X-CSRF-Token") or ""
+            if not session.get("csrf") or not secrets.compare_digest(sent.encode(), session["csrf"].encode()):
+                flash("The page was open for too long, so nothing was saved. Please try again.", "warning")
+                return redirect(safe_next(request.referrer))
+
+    def safe_next(target=None):
+        """Only ever go back to a page of this site."""
+        from urllib.parse import urlsplit
+        parts = urlsplit((target or "").replace("\\", "/"))
+        if parts.netloc and parts.netloc != request.host:
+            return url_for("dashboard")
+        path = parts.path if parts.path.startswith("/") and not parts.path.startswith("//") else url_for("dashboard")
+        return path + (f"?{parts.query}" if parts.query else "")
+
+    @app.errorhandler(rc.ReceiptError)
+    @app.errorhandler(ValueError)
+    @app.errorhandler(InvalidOperation)
+    def _bad_value(e):
+        """A figure or date that cannot be read, or a rule of the ledger, is a message on the page and not a crash."""
+        db.session.rollback()
+        logging.getLogger("collecta").info("refused: %s", e)
+        flash(str(e) if isinstance(e, rc.ReceiptError) else "One of the figures or dates could not be read. Nothing was saved.", "danger")
+        back = safe_next(request.referrer)
+        if request.method == "GET" and back.split("?")[0] == request.path:
+            back = url_for("help_center")
+        return redirect(back)
+
+    @app.after_request
+    def _headers(resp):
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        if current_user.is_authenticated and request.endpoint != "static":
+            resp.headers.setdefault("Cache-Control", "no-store")
+            if request.method == "GET" and trib.due():
+                trib.sync_in_background(app)
+        return resp
 
     def _email_ready():
         try:
@@ -235,8 +230,11 @@ def create_app():
         if ep in perms.OPEN_ENDPOINTS or ep.startswith("static"):
             return
         cap = perms.ENDPOINT_CAP.get(ep)
-        if cap and current_user.is_authenticated and not perms.has_perm(current_user, cap):
-            abort(403)
+        if current_user.is_authenticated:
+            if cap and not perms.has_perm(current_user, cap):
+                abort(403)
+            if request.args.get("export") and not perms.has_perm(current_user, "exports"):
+                abort(403)
 
     def require_perm(cap):
         from functools import wraps as _wraps
@@ -260,6 +258,8 @@ def create_app():
         except Exception:
             db.session.rollback()
 
+    audit_log = audit
+
     @app.context_processor
     def _inject_perms():
         import permissions as perms
@@ -272,6 +272,7 @@ def create_app():
             except Exception:
                 pending_ct = 0
         return dict(
+            trib_problems=(trib.problems() if auth and trib.is_on() and perms.has_perm(current_user, "collections") else 0),
             can=(lambda c: perms.has_perm(current_user, c)) if auth else (lambda c: False),
             dim_reason=(lambda c: perms.dim_reason(current_user, c)) if auth else (lambda c: "Sign in"),
             can_approve=(perms.can_approve(current_user) if auth else False),
@@ -289,9 +290,9 @@ def create_app():
             import seed
             u = request.form.get("username", "admin").strip() or "admin"
             p = request.form.get("password", "").strip()
-            if len(p) < 4:
-                flash("Choose a password of at least 4 characters.", "danger")
-                return render_template("setup.html")
+            if len(p) < MIN_PASSWORD:
+                flash(f"Choose a password of at least {MIN_PASSWORD} characters.", "danger")
+                return render_template("setup.html", has_seed=seed.has_data())
             load = request.form.get("load_data") == "1"
             seed.initialise(u, p, load_data=load)
             if request.form.get("fx_rate"):
@@ -299,15 +300,29 @@ def create_app():
             flash("Setup complete — please sign in.", "success")
             return redirect(url_for("login"))
         db_kind = "Neon / PostgreSQL" if "postgres" in app.config["SQLALCHEMY_DATABASE_URI"] else "local SQLite (single device)"
-        return render_template("setup.html", db_kind=db_kind)
+        import seed
+        return render_template("setup.html", db_kind=db_kind, has_seed=seed.has_data())
 
     # ---------------- Auth ----------------
+    tries = app.extensions["login_tries"] = {}       # (user name, address) and user name -> times of failed sign-ins
+
     def login_view():
         if request.method == "POST":
-            u = User.query.filter_by(username=request.form["username"].strip()).first()
+            name = request.form["username"].strip()
+            who, now = (name.lower(), request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0]), time.time()
+            recent, by_name = ([t for t in tries.get(k, []) if now - t < 300] for k in (who, who[0]))
+            if len(tries) > 5000:
+                tries.clear()
+            if len(recent) >= 5 or len(by_name) >= 25:
+                flash("Too many attempts. Wait five minutes and try again.", "danger")
+                return render_template("login.html"), 429
+            u = User.query.filter_by(username=name).first()
             if u and u.check_password(request.form["password"]):
+                tries.pop(who, None)
+                session.clear()                      # a new session at sign-in
                 login_user(u)
-                return redirect(request.args.get("next") or url_for("dashboard"))
+                return redirect(safe_next(request.args.get("next")))
+            tries[who], tries[who[0]] = recent + [now], by_name + [now]
             flash("Invalid username or password", "danger")
         return render_template("login.html")
 
@@ -327,8 +342,8 @@ def create_app():
         kpis = svc.dashboard_kpis(rd)
         kpis_type = svc.dashboard_kpis_by_type(rd)
         ageing = svc.ageing_summary(rd)
-        coll = svc.collections_summary()
-        top = {c: sorted([b for b in svc.customer_balances(rd) if b["currency"] == c],
+        coll = svc.collections_summary(rd)
+        top = {c: sorted([b for b in svc.customer_balances(rd) if b["currency"] == c and b["total"] > 0],
                          key=lambda x: x["total"], reverse=True)[:10] for c in ("EGP", "USD")}
         eq = svc.egp_equivalent(rd)
         legal = svc.legal_summary(rd)
@@ -377,7 +392,7 @@ def create_app():
     @app.route("/ledger")
     @login_required
     def ledger():
-        rd = date.today()
+        rd = parse_date(request.args.get("as_at")) or date.today()
         ccy = request.args.get("ccy") or ""
         status = request.args.get("status") or ""
         atype = (request.args.get("type") or "").upper()
@@ -389,104 +404,14 @@ def create_app():
         rows.sort(key=lambda r: (r["currency"], -r["net"]))
         export = request.args.get("export")
         if export in ("csv", "xlsx", "pdf"):
-            headers = ["Instalment ID", "Cust Ref", "Account No.", "Customer", "Ccy", "Type", "Original",
+            headers = ["Instalment ID", "Cust Ref", "Account No.", "Customer", "Machine", "Ccy", "Type", "Original",
                        "Received", "Net Outstanding", "Due Date", "Days Overdue", "Bucket", "Status", "Security"]
-            data = [[r["inst_id"], r["cust_ref"], r["account_no"], r["customer"], r["currency"], r["account_type"],
+            data = [[r["inst_id"], r["cust_ref"], r["account_no"], r["customer"], r["machine_code"], r["currency"], r["account_type"],
                      r["original"], r["received"], r["net"], r["due_date"], r["days_overdue"],
                      r["bucket"], r["status"], r["security"]] for r in rows]
             return report_download(export, "Debtors Ledger", headers, data, "debtors_ledger")
-        return render_template("ledger.html", rows=rows, ccy=ccy, status=status, atype=atype)
-
-    # ---------------- Collections (oldest-first allocation with confirm/override) ----------------
-    @app.route("/collections", methods=["GET", "POST"])
-    @login_required
-    def collections():
-        if request.method == "POST":
-            step = request.form.get("step")
-            cust = Customer.query.filter_by(cust_ref=(request.form.get("cust_ref") or "").strip()).first()
-            atype = (request.form.get("account_type") or "MACHINE").upper()
-            ccy = (request.form.get("currency") or "").upper()
-            if not cust or atype not in ("MACHINE", "PARTS") or ccy not in ("EGP", "USD"):
-                flash("Choose a customer, account and currency.", "danger")
-                return redirect(url_for("collections"))
-            cash = parse_money(request.form.get("amount")) or Decimal("0")
-            apply_credit = request.form.get("apply_credit") == "1"
-            avail_credit = svc.get_account_credit(cust.id, atype, ccy)
-            credit_used = Decimal(str(avail_credit)) if apply_credit else Decimal("0")
-            total_to_alloc = cash + credit_used
-
-            if step == "propose":
-                if total_to_alloc <= 0:
-                    flash("Enter a positive amount (or apply available credit).", "danger")
-                    return redirect(url_for("collections"))
-                prop = svc.propose_allocation(cust.id, atype, ccy, total_to_alloc)
-                impact = svc.ageing_impact([(r["bucket"], r["suggested"]) for r in prop["rows"] if r["suggested"] > 0])
-                return render_template("collections_confirm.html", cust=cust, atype=atype, ccy=ccy,
-                                       cash=float(cash), credit_used=float(credit_used),
-                                       avail_credit=avail_credit, prop=prop, impact=impact,
-                                       method=request.form.get("method"), txn_ref=request.form.get("txn_ref"),
-                                       collected_on=(request.form.get("collected_on") or date.today().isoformat()),
-                                       comments=request.form.get("comments"))
-
-            if step == "confirm":
-                con_date = parse_date(request.form.get("collected_on")) or date.today()
-                # read overridden allocations
-                allocations = []
-                total_alloc = Decimal("0")
-                overridden = False
-                prop = svc.propose_allocation(cust.id, atype, ccy, total_to_alloc)
-                sugg_map = {str(r["id"]): r["suggested"] for r in prop["rows"]}
-                for key, val in request.form.items():
-                    if key.startswith("alloc_"):
-                        iid = key[6:]
-                        a = parse_money(val) or Decimal("0")
-                        if a > 0:
-                            allocations.append((int(iid), a))
-                            total_alloc += a
-                            if abs(float(a) - float(sugg_map.get(iid, 0))) > 0.005:
-                                overridden = True
-                if total_alloc <= 0:
-                    flash("Nothing to allocate.", "danger")
-                    return redirect(url_for("collections"))
-                if total_alloc > total_to_alloc + Decimal("0.01"):
-                    flash(f"Allocated {total_alloc:,.2f} exceeds the amount available "
-                          f"{total_to_alloc:,.2f} {ccy}. Adjust and try again.", "danger")
-                    return redirect(url_for("collections"))
-                # post the allocations against their instalments (same currency only)
-                pairs = []
-                for iid, a in allocations:
-                    inst = db.session.get(Instalment, iid)
-                    if not inst or inst.currency != ccy or (inst.account_type or "MACHINE") != atype:
-                        continue
-                    db.session.add(Collection(
-                        customer_id=cust.id, instalment_id=inst.id, txn_ref=request.form.get("txn_ref"),
-                        amount=a, currency=ccy, method=request.form.get("method"), collected_on=con_date,
-                        bucket_at_collection=svc.bucket_at(inst.due_date, con_date),
-                        received_by=(current_user.full_name or current_user.username),
-                        comments=request.form.get("comments")))
-                    pairs.append((svc.bucket_at(inst.due_date, con_date), float(a)))
-                db.session.commit()
-                # settle credit movements: consume applied credit, bank any surplus as new credit
-                if credit_used > 0:
-                    svc.adjust_account_credit(cust.id, atype, ccy, -float(credit_used))
-                surplus = float(total_to_alloc - total_alloc)
-                if surplus > 0.005:
-                    newbal = svc.adjust_account_credit(cust.id, atype, ccy, surplus)
-                    flash(f"Recorded. Surplus {surplus:,.2f} {ccy} held as unallocated credit "
-                          f"(now {newbal:,.2f} {ccy} on the {atype.title()} account).", "info")
-                audit("collection_recorded", cust.cust_ref,
-                      f"{ccy} {float(total_alloc):,.2f} {atype} across {len(allocations)} instalment(s)"
-                      + (" [OVERRIDDEN]" if overridden else " [oldest-first]")
-                      + (f", credit applied {float(credit_used):,.2f}" if credit_used else "")
-                      + (f", surplus→credit {surplus:,.2f}" if surplus > 0.005 else ""))
-                flash(f"Recorded {float(total_alloc):,.2f} {ccy} against the {atype.title()} account "
-                      f"({'overridden' if overridden else 'oldest-first'}).", "success")
-                return redirect(url_for("collections"))
-            return redirect(url_for("collections"))
-
-        recent = Collection.query.order_by(Collection.id.desc()).limit(25).all()
-        customers = Customer.query.order_by(Customer.cust_ref).all()
-        return render_template("collections.html", recent=recent, customers=customers)
+        tot = {c: round(sum(r["net"] for r in rows if r["currency"] == c), 2) for c in svc.CURRENCIES}
+        return render_template("ledger.html", rows=rows, ccy=ccy, status=status, atype=atype, as_at=rd, tot=tot)
 
     # ---------------- New instalment / new customer ----------------
     @app.route("/instalment/new", methods=["GET", "POST"])
@@ -507,22 +432,39 @@ def create_app():
                 db.session.add(cust)
                 db.session.flush()
             amt = parse_money(f["original_amount"])
-            if Instalment.query.filter_by(inst_id=f["inst_id"].strip()).first():
-                flash("That Instalment ID already exists.", "danger")
+            iid = f["inst_id"].strip()
+            atype = "PARTS" if f.get("account_type") == "PARTS" else "MACHINE"
+            machine = db.session.get(MachineAccount, int(f["machine_id"])) if f.get("machine_id") and atype == "MACHINE" else None
+            ccy = machine.currency if machine else (f.get("currency") or cust.currency)
+            raised = parse_date(f.get("date_raised")) or date.today()
+            problem = None
+            if not iid or len(iid) > 30:
+                problem = "Enter an Instalment ID of up to 30 characters."
+            elif Instalment.query.filter_by(inst_id=iid).first():
+                problem = "That Instalment ID already exists."
             elif not amt or amt <= 0:
-                flash("Enter a positive Original Outstanding amount.", "danger")
+                problem = "Enter a positive Original Outstanding amount."
+            elif machine and machine.customer_id != cust.id:
+                problem = "That machine account belongs to another customer."
+            elif ccy not in svc.CURRENCIES:
+                problem = "Choose the currency."
+            elif raised > date.today():
+                problem = "The date raised is in the future."
+            if problem:
+                db.session.rollback()
+                flash(problem, "danger")
             else:
                 db.session.add(Instalment(
-                    inst_id=f["inst_id"].strip(), customer_id=cust.id, currency=cust.currency,
-                    original_amount=amt, due_date=parse_date(f.get("due_date")),
-                    security=f.get("security"), reference=f.get("reference"),
-                    date_raised=parse_date(f.get("date_raised")) or date.today(),
+                    inst_id=iid, customer_id=cust.id, currency=ccy, account_type=atype,
+                    original_amount=amt, due_date=parse_date(f.get("due_date")), machine_id=machine.id if machine else None,
+                    security=f.get("security"), reference=f.get("reference"), date_raised=raised,
                     description=f.get("reference")))
                 db.session.commit()
-                flash(f"Added instalment {f['inst_id']} for {cust.name}.", "success")
-                return redirect(url_for("ledger"))
+                audit("instalment_added", cust.cust_ref, f"{iid} {ccy} {amt}")
+                flash(f"Added instalment {iid} for {cust.name}.", "success")
+                return redirect(url_for("customer_detail", cid=cust.id))
         customers = Customer.query.order_by(Customer.cust_ref).all()
-        return render_template("new_instalment.html", customers=customers,
+        return render_template("new_instalment.html", customers=customers, machines=MachineAccount.query.order_by(MachineAccount.code).all(),
                                users=User.query.order_by(User.username).all())
 
     # ---------------- Parts & Accessories sale (short-term credit) ----------------
@@ -550,6 +492,9 @@ def create_app():
                 days = 60 if terms == "60" else 30
                 due = raised + timedelta(days=days)
             ccy = f.get("currency") or cust.currency
+            if ccy not in svc.CURRENCIES or raised > date.today():
+                flash("Check the currency and the sale date (it cannot be in the future).", "danger")
+                return redirect(url_for("parts_new"))
             iid = svc.next_parts_inst_id(cust)
             db.session.add(Instalment(
                 inst_id=iid, customer_id=cust.id, currency=ccy, account_type="PARTS",
@@ -560,9 +505,10 @@ def create_app():
             audit("parts_sale_created", cust.cust_ref, f"{ccy} {amt} due {due} ({iid})")
             # parts credit-limit: warn-and-accept (never blocked). If over limit, raise an
             # FM/CFO release approval so management signs it off, but the sale still stands.
-            parts_out = sum(r["net"] for r in svc.instalment_rows(currency=ccy, account_type="PARTS")
-                            if r["customer_id"] == cust.id)
-            if cust.parts_credit_limit and parts_out > float(cust.parts_credit_limit):
+            sold = f"{ccy} {amt:,.2f}"
+            ccy = cust.currency               # the limit is in the customer's main currency
+            parts_out = svc.limit_positions().get((cust.id, "PARTS"), 0)
+            if cust.parts_credit_limit is not None and parts_out > float(cust.parts_credit_limit):
                 from models import Approval
                 ap = Approval(kind="parts_over_limit",
                               requester=(current_user.full_name or current_user.username),
@@ -580,12 +526,19 @@ def create_app():
                       f"parts limit {float(cust.parts_credit_limit):,.0f} {ccy} — sent to Finance Manager/CFO "
                       f"for release. The sale stands in the meantime.", "warning")
             else:
-                flash(f"Parts sale {iid} recorded for {cust.name} ({ccy} {amt:,.0f}, due {due}).", "success")
+                flash(f"Parts sale {iid} recorded for {cust.name} ({sold}, due {due}).", "success")
             return redirect(url_for("customer_detail", cid=cust.id))
         customers = Customer.query.order_by(Customer.cust_ref).all()
         return render_template("parts_new.html", customers=customers)
 
     # ================= Upload 3: reschedule / add-machine / currency conversion =================
+
+    def _rate(v):
+        """An exchange rate keeps four decimals (amounts keep two)."""
+        d = Decimal(str(v).replace(",", "").strip() or "x") if v else None
+        if d is None or not d.is_finite() or not 0 < d < 100000:
+            raise ValueError("rate")
+        return d.quantize(Decimal("0.0001"))
 
     # ---- (b) Add a new machine deal — contract-backed, the contract IS the authorisation ----
     @app.route("/machine/new", methods=["GET", "POST"])
@@ -599,37 +552,74 @@ def create_app():
                 flash("Choose an existing customer.", "danger")
                 return redirect(url_for("machine_new"))
             total = parse_money(f.get("total"))
+            down = parse_money(f.get("down")) or Decimal("0")
             count = int(f.get("count") or 1)
-            contract = (f.get("contract_ref") or "").strip()
-            if not total or total <= 0:
-                flash("Enter a positive contract value.", "danger")
-                return redirect(url_for("machine_new"))
-            if not contract:
-                flash("A signed-contract reference is required — the contract is the authorisation.", "danger")
-                return redirect(url_for("machine_new"))
+            contract = (f.get("contract_ref") or "").strip()[:120]
             ccy = f.get("currency") or cust.currency
-            first = parse_date(f.get("first_due")) or (date.today() + timedelta(days=30))
+            sold = parse_date(f.get("sold_on")) or date.today()
+            first = parse_date(f.get("first_due")) or svc.add_months(sold, 1)
             freq = int(f.get("freq_days") or 30)
-            fx = parse_money(f.get("orig_fx_rate")) if ccy == "USD" and f.get("orig_fx_rate") else None
-            sched = svc.build_schedule(total, count, first, freq)
-            for s in sched:
+            serial = (f.get("serial_no") or "").strip()[:80]
+            problem = None
+            if not total or total <= 0:
+                problem = "Enter a positive contract value."
+            elif down < 0 or down >= total:
+                problem = "The down payment must be less than the contract value."
+            elif not 1 <= count <= 360 or freq < 1:
+                problem = "Enter between 1 and 360 instalments."
+            elif not contract:
+                problem = "A signed-contract reference is required — the contract is the authorisation."
+            elif ccy not in svc.CURRENCIES:
+                problem = "Choose the currency."
+            elif sold > date.today():
+                problem = "The contract date is in the future."
+            elif serial and MachineAccount.query.filter_by(serial_no=serial, currency=ccy).first():
+                problem = f"Serial number {serial} already has a machine account."
+            if problem:
+                flash(problem, "danger")
+                return render_template("machine_new.html", customers=Customer.query.order_by(Customer.cust_ref).all(), f=f)
+            fx = _rate(f.get("orig_fx_rate")) if ccy == "USD" and f.get("orig_fx_rate") else None
+            machine = MachineAccount(code=svc.next_machine_code(cust), customer_id=cust.id, currency=ccy, serial_no=serial or None,
+                                     machine_model=(f.get("machine_model") or "").strip()[:120] or None, contract_ref=contract, sold_on=sold)
+            db.session.add(machine)
+            db.session.flush()
+            sched = ([dict(amount=down, due_date=sold)] if down else []) + svc.build_schedule(total - down, count, first, freq)
+            for n, s in enumerate(sched):
                 iid = svc.next_deal_inst_id(cust, "MC")
                 db.session.add(Instalment(
-                    inst_id=iid, customer_id=cust.id, currency=ccy, account_type="MACHINE",
+                    inst_id=iid, customer_id=cust.id, currency=ccy, account_type="MACHINE", machine_id=machine.id,
                     original_amount=s["amount"], due_date=s["due_date"],
                     security=f.get("security") or "Contract", reference=contract,
                     agreement_ref=contract, origin="machine", state="open",
-                    orig_fx_rate=fx, date_raised=date.today(),
-                    description=f.get("description") or "New machine deal"))
+                    orig_fx_rate=fx, date_raised=sold, trib_invoice=(f.get("trib_invoice") or "").strip()[:40] or None,
+                    description=("Down payment" if down and n == 0 else f.get("description") or machine.machine_model or "New machine deal")))
                 db.session.flush()
             db.session.commit()
             audit("machine_deal_added", cust.cust_ref,
-                  f"{ccy} {total} over {count} instalments, contract {contract}")
-            flash(f"New machine deal booked for {cust.name}: {count} instalments, "
-                  f"{ccy} {total:,.0f}, contract {contract}.", "success")
+                  f"{machine.code}: {ccy} {total} over {len(sched)} instalments, contract {contract}")
+            flash(f"New machine deal booked for {cust.name} on account {machine.code}: {len(sched)} instalments, "
+                  f"{ccy} {total:,.2f}, contract {contract}.", "success")
+            if trib.is_on():
+                trib.sync_in_background(app)
             return redirect(url_for("customer_detail", cid=cust.id))
         customers = Customer.query.order_by(Customer.cust_ref).all()
-        return render_template("machine_new.html", customers=customers)
+        return render_template("machine_new.html", customers=customers, f=request.args)
+
+    def _same_account(picked, asked):
+        if not picked or len(picked) != asked:
+            return "Some of those instalments are no longer open. Choose again."
+        if len({(r["currency"], r["account_type"], r["machine_id"]) for r in picked}) > 1:
+            return "Choose instalments of one machine (or one account) and one currency at a time."
+        return None
+
+    def _already_requested(cid, ids):
+        """The same instalment cannot be in two waiting requests: approving both would create the debt twice."""
+        from models import Approval
+        for ap in Approval.query.filter_by(status="pending", customer_id=cid).all():
+            busy = {str(i) for i in json.loads(ap.payload or "{}").get("source_ids", [])}
+            if busy & set(ids):
+                return f"A request for some of those instalments is already waiting for approval: {ap.summary}"
+        return None
 
     # ---- (a) Date reschedule / new-deal terms — routed for CFO/MD approval ----
     @app.route("/reschedule/<int:cid>", methods=["GET", "POST"])
@@ -645,9 +635,15 @@ def create_app():
                 return redirect(url_for("reschedule_request", cid=cid))
             open_rows = {str(r["id"]): r for r in svc.open_instalments(cid)}
             picked = [open_rows[i] for i in ids if i in open_rows]
-            ccy = picked[0]["currency"] if picked else cust.currency
-            total = sum(r["net"] for r in picked)
             count = int(f.get("count") or 1)
+            problem = _same_account(picked, len(ids)) or _already_requested(cid, ids)
+            if not problem and not 1 <= count <= 360:
+                problem = "Enter between 1 and 360 instalments."
+            if problem:
+                flash(problem, "danger")
+                return redirect(url_for("reschedule_request", cid=cid))
+            ccy = picked[0]["currency"]
+            total = round(sum(r["net"] for r in picked), 2)
             first = parse_date(f.get("first_due")) or date.today()
             freq = int(f.get("freq_days") or 30)
             sched = svc.build_schedule(total, count, first, freq)
@@ -657,7 +653,7 @@ def create_app():
                            agreement_ref=(f.get("agreement_ref") or "").strip())
             ap = Approval(kind="date_reschedule", requester=(current_user.full_name or current_user.username),
                           requester_id=current_user.id, customer_id=cid,
-                          summary=f"Reschedule {ccy} {total:,.0f} for {cust.name} into {count} instalments",
+                          summary=f"Reschedule {ccy} {total:,.2f} for {cust.name} into {count} instalments",
                           payload=json.dumps(payload), reason=(f.get("reason") or ""))
             db.session.add(ap); db.session.commit()
             audit("reschedule_requested", cust.cust_ref, ap.summary)
@@ -681,19 +677,24 @@ def create_app():
             if not picked:
                 flash("Select at least one USD instalment to convert.", "danger")
                 return redirect(url_for("convert_request", cid=cid))
-            agreed = parse_money(f.get("agreed_rate"))
+            problem = _same_account(picked, len(ids)) or _already_requested(cid, ids)
+            if problem:
+                flash(problem, "danger")
+                return redirect(url_for("convert_request", cid=cid))
+            agreed = _rate(f.get("agreed_rate"))
             if not agreed or agreed <= 0:
                 flash("Enter the agreed USD→EGP conversion rate.", "danger")
                 return redirect(url_for("convert_request", cid=cid))
             agreed = float(agreed)
             # confirm-on-first-use: legacy USD instalments with no stored original rate
-            legacy_rate = float(parse_money(f.get("legacy_rate"))) if f.get("legacy_rate") else None
+            legacy_rate = float(_rate(f.get("legacy_rate"))) if f.get("legacy_rate") else None
             items = []
             for r in picked:
                 orig = r["orig_fx_rate"] if r["orig_fx_rate"] is not None else legacy_rate
                 items.append(dict(inst_id=r["inst_id"], net=r["net"],
                                   orig_fx_rate=(float(orig) if orig is not None else None), id=r["id"]))
             calc = svc.compute_conversion(items, agreed)
+            calc["total_new_egp"] = round(calc["total_new_egp"], 2)
             reschedule = (f.get("mode") == "convert_reschedule")
             count = int(f.get("count") or 1) if reschedule else 1
             first = parse_date(f.get("first_due")) or date.today()
@@ -791,12 +792,19 @@ def create_app():
             inst = None
             if f.get("inst_id"):
                 inst = Instalment.query.filter_by(inst_id=f["inst_id"].strip()).first()
-                if inst and (inst.account_type or "MACHINE") != "MACHINE":
+                if not inst or inst.customer_id != cust.id:
+                    flash("That instalment does not belong to this customer.", "danger")
+                    return redirect(url_for("guarantee_new"))
+                if (inst.account_type or "MACHINE") != "MACHINE":
                     flash("Guarantees attach to machine instalments only (parts carry no guarantee).", "danger")
                     return redirect(url_for("guarantee_new"))
+            if (f.get("instrument") or "CHEQUE") not in svc.INSTRUMENTS or (f.get("status") or "held") not in svc.GUARANTEE_STATUSES \
+                    or (f.get("amount") and not parse_money(f["amount"])):
+                flash("Check the instrument, the status and the amount.", "danger")
+                return redirect(url_for("guarantee_new"))
             g = Guarantee(customer_id=cust.id, instalment_id=(inst.id if inst else None),
                           instrument=(f.get("instrument") or "CHEQUE"), reference=f.get("reference"),
-                          bank=f.get("bank"), currency=(f.get("currency") or cust.currency),
+                          bank=f.get("bank"), currency=(inst.currency if inst else f.get("currency") or cust.currency),
                           amount=parse_money(f.get("amount")), due_date=parse_date(f.get("due_date")),
                           status=(f.get("status") or "held"), notes=f.get("notes"),
                           created_by=(current_user.full_name or current_user.username))
@@ -901,11 +909,14 @@ def create_app():
         if q:                                   # search by account number OR name OR ref
             like = f"%{q}%"
             query = query.filter(or_(Customer.account_no.ilike(like),
-                                     Customer.name.ilike(like),
+                                     Customer.name.ilike(like), Customer.name_en.ilike(like), Customer.tax_id.ilike(like),
+                                     Customer.id.in_(db.session.query(MachineAccount.customer_id).filter(or_(
+                                         MachineAccount.serial_no.ilike(like), MachineAccount.code.ilike(like),
+                                         MachineAccount.contract_ref.ilike(like)))),
                                      Customer.cust_ref.ilike(like)))
         rows = query.order_by(Customer.currency, Customer.name).all()
-        bal = {c["customer_id"]: c for c in svc.customer_balances()}
-        return render_template("customers.html", rows=rows, bal=bal, q=q)
+        over = svc._over_limit_customers()
+        return render_template("customers.html", rows=rows, bal=svc.balances_map(), over=over, q=q)
 
     @app.route("/customer/<int:cid>", methods=["GET", "POST"])
     @login_required
@@ -921,47 +932,56 @@ def create_app():
                 audit("clearance_blocked", cust.cust_ref, "; ".join(clr["reasons"]))
                 return render_template("clearance_block.html", cust=cust, clr=clr)
         if request.method == "POST":
+            if not perms.has_perm(current_user, "customer_edit"):
+                abort(403)
             f = request.form
+            before = (cust.credit_limit, cust.parts_credit_limit, cust.owner_id)
+            if f.get("name", "").strip():
+                cust.name = f["name"].strip()[:200]
+            cust.name_en = (f.get("name_en") or "").strip()[:200] or None
+            cust.tax_id = (f.get("tax_id") or "").strip()[:30] or None
             cust.contact_person = f.get("contact_person")
             cust.phone = f.get("phone")
             cust.email = f.get("email")
             cust.address = f.get("address")
             cust.account_no = f.get("account_no") or cust.account_no
-            cust.credit_limit = parse_money(f.get("credit_limit")) if f.get("credit_limit") else None
-            cust.parts_credit_limit = parse_money(f.get("parts_credit_limit")) if f.get("parts_credit_limit") else None
+            if perms.has_perm(current_user, "credit_limits"):
+                for field in ("credit_limit", "parts_credit_limit"):
+                    v = parse_money(f.get(field)) if f.get(field) else None
+                    if f.get(field) and (v is None or v < 0):
+                        db.session.rollback()
+                        flash("The credit limit is not a number. Nothing was saved.", "danger")
+                        return redirect(url_for("customer_detail", cid=cid))
+                    setattr(cust, field, v)
             if "owner_id" in f:
                 cust.owner_id = int(f["owner_id"]) if f.get("owner_id") else None
             cust.notes = f.get("notes")
             db.session.commit()
+            after = (cust.credit_limit, cust.parts_credit_limit, cust.owner_id)
+            if after != before:
+                audit("customer_limits_changed", cust.cust_ref, f"machine {before[0]} -> {after[0]}, parts {before[1]} -> {after[1]}, "
+                                                                f"owner {before[2]} -> {after[2]}")
             flash("Customer updated.", "success")
             return redirect(url_for("customer_detail", cid=cid))
-        allrows = [r for r in svc.instalment_rows() if r["customer_id"] == cid]
-        allrows.sort(key=lambda r: (r["due_date"] or date.max))
-
-        def block(pred):
-            rs = [r for r in allrows if pred(r)]
-            return dict(rows=rs, total=sum(r["net"] for r in rs),
-                        overdue=sum(r["net"] for r in rs if r["bucket"] in svc.OVERDUE_BUCKETS))
-        machine = block(lambda r: r["account_type"] == "MACHINE")
-        parts = block(lambda r: r["account_type"] == "PARTS")
-        combined = block(lambda r: True)
-        rows = allrows
-        total = combined["total"]
-        overdue = combined["overdue"]
-        limit = float(cust.credit_limit) if cust.credit_limit is not None else None
-        parts_limit = float(cust.parts_credit_limit) if cust.parts_credit_limit is not None else None
-        over_limit = (limit is not None and machine["total"] > limit)
-        parts_over = (parts_limit is not None and parts["total"] > parts_limit)
-        pays = Collection.query.filter_by(customer_id=cid).order_by(Collection.id.desc()).all()
+        allrows = svc.instalment_rows(customer_id=cid)
+        allrows.sort(key=lambda r: (r["due_date"] or date.max, r["inst_id"]))
+        sums = svc.balances_map(customer_id=cid).get(cid, [])
+        owed = svc.limit_positions()
+        limits = []
+        for kind, limit in (("MACHINE", cust.credit_limit), ("PARTS", cust.parts_credit_limit)):
+            used = owed.get((cid, kind), 0)
+            limits.append(dict(kind=kind, limit=(float(limit) if limit is not None else None), used=used,
+                               over=limit is not None and used > float(limit)))
+        from models import Receipt
+        pays = Receipt.query.filter_by(customer_id=cid).order_by(Receipt.received_on.desc(), Receipt.id.desc()).all()
+        on_account = {r.id: Decimal(str(r.amount)) - u for r in pays for u in [rc.used([r.id]).get(r.id, Decimal(0))]} if len(pays) < 60 else {}
         notes = svc.customer_notes(cid)
         credits = svc.account_credits_for(cid)
         clr = svc.clearance_status(cust)
         guarantees = svc.guarantees_for(cid)
         is_cfo = perms.role_key(current_user) in ("cfo", "admin")
-        return render_template("customer_detail.html", cust=cust, rows=rows, total=total,
-                               overdue=overdue, limit=limit, over_limit=over_limit, pays=pays,
-                               machine=machine, parts=parts, combined=combined,
-                               parts_limit=parts_limit, parts_over=parts_over, credits=credits,
+        return render_template("customer_detail.html", cust=cust, rows=allrows, sums=sums, limits=limits, pays=pays,
+                               machines=svc.machine_rows(cid), credits=credits, on_account=on_account,
                                clr=clr, guarantees=guarantees, is_cfo=is_cfo,
                                notes=notes, users=User.query.order_by(User.username).all(),
                                legal_stages=svc.LEGAL_STAGES,
@@ -974,31 +994,35 @@ def create_app():
         cands = svc.reminder_candidates()
         return render_template("reminders.html", cands=cands, levels=svc.REMINDER_LEVELS)
 
+    def _letter(cid):
+        """The overdue instalments of a customer, one block per currency, and the age of the oldest."""
+        rows = sorted((r for r in svc.instalment_rows(customer_id=cid) if r["bucket"] in svc.OVERDUE_BUCKETS), key=lambda r: r["due_date"])
+        blocks = [dict(currency=b["currency"], rows=[r for r in rows if r["currency"] == b["currency"]], overdue=b["overdue"],
+                       total=b["total"], credit=b["credit"], balance=b["balance"])
+                  for b in svc.balances_map(customer_id=cid).get(cid, []) if b["overdue"] > 0]
+        return blocks, max([r["days_overdue"] for r in rows] or [0])
+
+    def _log_reminder(cid, level, blocks, notes):
+        for b in blocks:
+            db.session.add(Reminder(customer_id=cid, level=level, currency=b["currency"], amount_overdue=b["overdue"],
+                                    sent_by=(current_user.full_name or current_user.username), notes=notes))
+        db.session.commit()
+
     @app.route("/reminder/<int:cid>")
     @login_required
     def reminder_letter(cid):
         cust = db.session.get(Customer, cid) or abort(404)
-        rows = [r for r in svc.instalment_rows() if r["customer_id"] == cid
-                and r["bucket"] in svc.OVERDUE_BUCKETS]
-        overdue = sum(r["net"] for r in rows)
-        total = sum(r["net"] for r in svc.instalment_rows() if r["customer_id"] == cid)
-        oldest = max((r["days_overdue"] or 0) for r in rows) if rows else 0
-        level = int(request.args.get("level") or svc.reminder_level_for_days(oldest))
+        blocks, oldest = _letter(cid)
+        level = int(request.args.get("level") or svc.reminder_level_for_days(oldest) or 1)
         level = max(1, min(4, level))
-        meta = svc.REMINDER_LEVELS[level]
-        return render_template("reminder_letter.html", cust=cust, rows=rows, overdue=overdue,
-                               total=total, level=level, meta=meta, oldest=oldest)
+        return render_template("reminder_letter.html", cust=cust, blocks=blocks, level=level, meta=svc.REMINDER_LEVELS[level], oldest=oldest)
 
     @app.route("/reminder/<int:cid>/log", methods=["POST"])
     @login_required
     def reminder_log(cid):
         cust = db.session.get(Customer, cid) or abort(404)
-        level = int(request.form.get("level", 1))
-        db.session.add(Reminder(customer_id=cid, level=level, currency=cust.currency,
-                                amount_overdue=parse_money(request.form.get("overdue") or "0"),
-                                sent_by=(current_user.full_name or current_user.username),
-                                notes=request.form.get("notes")))
-        db.session.commit()
+        level = max(1, min(4, int(request.form.get("level", 1))))
+        _log_reminder(cid, level, _letter(cid)[0], request.form.get("notes"))
         flash(f"Level {level} reminder logged for {cust.name}.", "success")
         return redirect(url_for("reminders"))
 
@@ -1009,15 +1033,16 @@ def create_app():
         ccy = ccy.upper()
         if ccy not in ("EGP", "USD"):
             abort(404)
-        m = svc.aged_matrix(ccy)
+        rd = parse_date(request.args.get("as_at")) or date.today()
+        m = svc.aged_matrix(ccy, rd)
         export = request.args.get("export")
         if export in ("csv", "xlsx", "pdf"):
-            headers = ["Cust Ref", "Customer"] + m["buckets"] + ["Total"]
-            data = [[c["cust_ref"], c["customer"]] + [c["buckets"].get(b, 0.0) for b in m["buckets"]] + [c["total"]]
+            headers = ["Cust Ref", "Customer"] + m["buckets"] + ["Total", "On account", "Balance"]
+            data = [[c["cust_ref"], c["customer"]] + [c["buckets"].get(b, 0.0) for b in m["buckets"]] + [c["total"], c["credit"], c["balance"]]
                     for c in m["customers"]]
-            data.append(["TOTAL", ""] + [m["totals"].get(b, 0.0) for b in m["buckets"]] + [m["grand"]])
-            return report_download(export, f"Aged Debtors Analysis — {ccy}", headers, data, f"aged_{ccy.lower()}")
-        return render_template("aged.html", m=m, ccy=ccy)
+            data.append(["TOTAL", ""] + [m["totals"].get(b, 0.0) for b in m["buckets"]] + [m["grand"], m["credit"], m["balance"]])
+            return report_download(export, f"Aged Debtors Analysis — {ccy} — as at {rd}", headers, data, f"aged_{ccy.lower()}")
+        return render_template("aged.html", m=m, ccy=ccy, as_at=rd)
 
     # ---------------- Report writer ----------------
     @app.route("/reports", methods=["GET"])
@@ -1043,10 +1068,7 @@ def create_app():
             if min_amt is not None:
                 rows = [r for r in rows if r["net"] >= float(min_amt)]
             if over_only:
-                lim = {c.id: float(c.credit_limit) for c in Customer.query
-                       if c.credit_limit is not None}
-                bal = {c["customer_id"]: c["total"] for c in svc.customer_balances()}
-                keep = {cid for cid, l in lim.items() if bal.get(cid, 0) > l}
+                keep = svc._over_limit_customers()
                 rows = [r for r in rows if r["customer_id"] in keep]
             rows.sort(key=lambda r: (r["currency"], -r["net"]))
             for c in ("EGP", "USD"):
@@ -1084,25 +1106,30 @@ def create_app():
                         r["currency"], r["original"], r["received"], r["net"],
                         r["due_date"], r["days_overdue"], r["bucket"], r["status"],
                         r["security"], r["reference"]])
-        return Response(buf.getvalue(), mimetype="text/csv",
+        return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",   # the mark makes Excel read Arabic
                         headers={"Content-Disposition": "attachment; filename=credit_report.csv"})
 
     # ---------------- Credit-limit report ----------------
     @app.route("/credit-limits")
     @login_required
     def credit_limits():
-        bal = {c["customer_id"]: c for c in svc.customer_balances()}
-        rows = []
+        owed, rows = svc.limit_positions(), []
+        overdue = {}
+        for r in svc.instalment_rows():
+            if r["bucket"] in svc.OVERDUE_BUCKETS:
+                overdue.setdefault((r["customer_id"], r["account_type"]), []).append((r["net"], r["currency"]))
         for cust in Customer.query.order_by(Customer.currency, Customer.name).all():
-            b = bal.get(cust.id, {"total": 0.0, "overdue": 0.0})
-            lim = float(cust.credit_limit) if cust.credit_limit is not None else None
-            rows.append(dict(cust=cust, total=b["total"], overdue=b["overdue"], limit=lim,
-                             over=(lim is not None and b["total"] > lim),
-                             headroom=(None if lim is None else lim - b["total"])))
+            for kind, limit in (("MACHINE", cust.credit_limit), ("PARTS", cust.parts_credit_limit)):
+                total, lim = owed.get((cust.id, kind), 0.0), float(limit) if limit is not None else None
+                if kind == "PARTS" and not total and lim is None:
+                    continue
+                late = round(sum(svc.in_currency(n, c, cust.currency) for n, c in overdue.get((cust.id, kind), [])), 2)
+                rows.append(dict(cust=cust, kind=kind, total=total, overdue=late, limit=lim, over=(lim is not None and total > lim),
+                                 headroom=(None if lim is None else round(lim - total, 2))))
         export = request.args.get("export")
         if export in ("csv", "xlsx", "pdf"):
-            headers = ["Cust Ref", "Customer", "Ccy", "Outstanding", "Overdue", "Credit Limit", "Headroom", "Over Limit?"]
-            data = [[r["cust"].cust_ref, r["cust"].name, r["cust"].currency, r["total"], r["overdue"],
+            headers = ["Cust Ref", "Customer", "Account", "Ccy", "Outstanding", "Overdue", "Credit Limit", "Headroom", "Over Limit?"]
+            data = [[r["cust"].cust_ref, r["cust"].name, svc.ACCOUNT_TYPE_LABELS[r["kind"]], r["cust"].currency, r["total"], r["overdue"],
                      ("" if r["limit"] is None else r["limit"]),
                      ("" if r["headroom"] is None else r["headroom"]),
                      ("YES" if r["over"] else "")] for r in rows]
@@ -1116,8 +1143,14 @@ def create_app():
         if request.method == "POST":
             f = request.form
             ref = f.get("cust_ref", "").strip()
-            if not f.get("name") or not f.get("currency"):
+            limit = parse_money(f.get("credit_limit")) if f.get("credit_limit") else None
+            parts = parse_money(f.get("parts_credit_limit")) if f.get("parts_credit_limit") else None
+            if not f.get("name", "").strip() or f.get("currency") not in svc.CURRENCIES:
                 flash("Name and currency are required.", "danger")
+            elif len(ref) > 20:
+                flash("The Cust Ref can have up to 20 characters.", "danger")
+            elif (f.get("credit_limit") and (limit is None or limit < 0)) or (f.get("parts_credit_limit") and (parts is None or parts < 0)):
+                flash("The credit limit is not a number.", "danger")
             elif ref and Customer.query.filter_by(cust_ref=ref).first():
                 flash("That Cust Ref already exists.", "danger")
             else:
@@ -1127,12 +1160,14 @@ def create_app():
                     cust_ref=ref, account_no=f.get("account_no"), name=f["name"].strip(),
                     currency=f["currency"], contact_person=f.get("contact_person"),
                     phone=f.get("phone"), email=f.get("email"), address=f.get("address"),
-                    credit_limit=(parse_money(f.get("credit_limit")) if f.get("credit_limit") else None),
+                    credit_limit=limit, parts_credit_limit=parts, name_en=(f.get("name_en") or "").strip() or None,
+                    tax_id=(f.get("tax_id") or "").strip()[:30] or None,
                     owner_id=(int(f["owner_id"]) if f.get("owner_id") else svc.default_owner_for(f["currency"])),
                     notes=f.get("notes")))
                 db.session.commit()
+                audit("customer_added", ref, f["name"].strip())
                 flash(f"Customer {ref} created.", "success")
-                return redirect(url_for("customers"))
+                return redirect(url_for("customer_detail", cid=Customer.query.filter_by(cust_ref=ref).first().id))
         # suggest next reference per currency
         nxt = {ccy: svc.next_customer_ref(ccy) for ccy in ("EGP", "USD")}
         return render_template("customer_new.html", nxt=nxt, users=User.query.order_by(User.username).all())
@@ -1140,19 +1175,31 @@ def create_app():
     # ---------------- User administration (admin only) ----------------
     @app.route("/users")
     @login_required
-    @admin_required
+    @require_perm("users_admin")
     def users():
         return render_template("users.html", rows=User.query.order_by(User.username).all())
 
+    def _may_give(role):
+        import permissions as perms
+        return role in perms.ROLE_LABELS and (role != "admin" or current_user.is_admin)
+
+    def _may_touch(u):
+        """Somebody who manages users but is not an administrator cannot change one."""
+        if u.is_admin and not current_user.is_admin:
+            abort(403)
+        return u
+
     @app.route("/users/new", methods=["POST"])
     @login_required
-    @admin_required
+    @require_perm("users_admin")
     def users_new():
         un = request.form["username"].strip()
         if not un or User.query.filter_by(username=un).first():
             flash("Username missing or already exists.", "danger")
-        elif len(request.form.get("password", "")) < 4:
-            flash("Password too short.", "danger")
+        elif len(request.form.get("password", "")) < MIN_PASSWORD:
+            flash(f"The password needs at least {MIN_PASSWORD} characters.", "danger")
+        elif not _may_give(request.form.get("role", "credit_control")):
+            flash("Only an administrator can create an administrator.", "danger")
         else:
             u = User(username=un, full_name=request.form.get("full_name"),
                      email=(request.form.get("email") or None),
@@ -1168,13 +1215,16 @@ def create_app():
     @login_required
     @require_perm("users_admin")
     def users_update(uid):
-        u = db.session.get(User, uid) or abort(404)
+        u = _may_touch(db.session.get(User, uid) or abort(404))
         old = f"role={u.role}, email={u.email or '-'}"
         u.full_name = request.form.get("full_name") or u.full_name
         u.email = request.form.get("email") or None
         new_role = request.form.get("role")
         # never allow removing the last admin
         if new_role and new_role != u.role:
+            if not _may_give(new_role):
+                flash("Only an administrator can make somebody an administrator.", "danger")
+                return redirect(url_for("users"))
             if u.role == "admin" and User.query.filter_by(role="admin").count() <= 1 and new_role != "admin":
                 flash("You cannot change the role of the only administrator.", "danger")
                 return redirect(url_for("users"))
@@ -1186,48 +1236,64 @@ def create_app():
 
     @app.route("/users/<int:uid>/delete", methods=["POST"])
     @login_required
-    @admin_required
+    @require_perm("users_admin")
     def users_delete(uid):
-        u = db.session.get(User, uid) or abort(404)
+        u = _may_touch(db.session.get(User, uid) or abort(404))
         if u.id == current_user.id:
             flash("You cannot delete your own account.", "danger")
         else:
+            Customer.query.filter_by(owner_id=u.id).update({"owner_id": None})      # their customers become unallocated
+            for ccy in svc.CURRENCIES:
+                if get_setting(f"default_owner_{ccy}") == str(u.id):
+                    set_setting(f"default_owner_{ccy}", "")
+            name = u.username
             db.session.delete(u)
             db.session.commit()
-            flash("User deleted.", "success")
+            audit("user_deleted", name)
+            flash("User deleted. Any customers they looked after are now unallocated.", "success")
         return redirect(url_for("users"))
 
     @app.route("/users/<int:uid>/reset", methods=["POST"])
     @login_required
-    @admin_required
+    @require_perm("users_admin")
     def users_reset(uid):
-        u = db.session.get(User, uid) or abort(404)
+        u = _may_touch(db.session.get(User, uid) or abort(404))
+        if len(request.form.get("password", "")) < MIN_PASSWORD:
+            flash(f"The password needs at least {MIN_PASSWORD} characters. It was not changed.", "danger")
+            return redirect(url_for("users"))
         u.set_password(request.form["password"])
         db.session.commit()
+        audit("password_reset", u.username)
         flash(f"Password reset for {u.username}.", "success")
         return redirect(url_for("users"))
 
     # ---------------- Settings (FX rate, email, database) ----------------
     @app.route("/settings", methods=["GET", "POST"])
     @login_required
-    @admin_required
+    @require_perm("settings")
     def settings():
         if request.method == "POST":
             section = request.form.get("section")
             if section == "fx":
-                set_setting("fx_rate", request.form.get("fx_rate", "50.5"))
-                if request.form.get("clearance_overdue_days"):
-                    set_setting("clearance_overdue_days", request.form.get("clearance_overdue_days"))
+                rate, days = _rate(request.form.get("fx_rate")), int(request.form.get("clearance_overdue_days") or 190)
+                old = get_setting("fx_rate", "50.5")
+                set_setting("fx_rate", f"{rate.normalize():f}")
+                set_setting("clearance_overdue_days", max(0, days))
+                audit("fx_rate_changed", "USD", f"{old} -> {rate.normalize():f}")
                 flash("FX rate updated.", "success")
             elif section == "email":
                 for k in ("smtp_host", "smtp_port", "smtp_user", "smtp_pass",
-                          "smtp_from", "smtp_tls"):
-                    set_setting(k, request.form.get(k, ""))
+                          "smtp_from"):
+                    if k != "smtp_pass" or request.form.get(k):          # a blank password keeps the saved one
+                        set_setting(k, request.form.get(k, "").strip())
+                set_setting("smtp_tls", "1" if request.form.get("smtp_tls") else "0")
                 flash("Email settings saved.", "success")
             elif section == "strategy":
                 set_setting("call_strategy", request.form.get("call_strategy", "balanced"))
-                set_setting("call_capacity", request.form.get("call_capacity", "25"))
-                set_setting("call_cooldown", request.form.get("call_cooldown", "5"))
+                set_setting("call_capacity", max(1, min(500, int(request.form.get("call_capacity") or 25))))
+                set_setting("call_cooldown", max(0, int(request.form.get("call_cooldown") or 5)))
+                if request.form.get("weekend") in svc.WEEKENDS:
+                    set_setting("weekend", request.form["weekend"])
                 flash("Collection strategy updated.", "success")
             elif section == "branding":
                 set_setting("product_name", request.form.get("product_name") or svc.DEFAULT_PRODUCT)
@@ -1247,6 +1313,9 @@ def create_app():
                         return redirect(url_for("settings"))
                 flash("Branding updated.", "success")
             elif section == "commission":
+                for k, v in request.form.items():
+                    if k.startswith(("comm_", "owner_share", "legal_prov")) and v and not 0 <= float(v) <= 100:
+                        raise ValueError(k)
                 svc.set_commission_rates(request.form)
                 if request.form.get("owner_share") not in (None, ""):
                     set_setting("commission_owner_share", request.form.get("owner_share"))
@@ -1264,6 +1333,7 @@ def create_app():
                 ("fx_rate", "smtp_host", "smtp_port", "smtp_user", "smtp_from", "smtp_tls")}
         vals["fx_rate"] = vals["fx_rate"] or "50.5"
         vals["clearance_overdue_days"] = get_setting("clearance_overdue_days", "190")
+        vals["weekend"] = get_setting("weekend", "fri_sat")
         vals["call_strategy"] = get_setting("call_strategy", "balanced")
         vals["call_capacity"] = get_setting("call_capacity", "25")
         vals["call_cooldown"] = get_setting("call_cooldown", "5")
@@ -1285,20 +1355,15 @@ def create_app():
     def reminder_email(cid):
         cust = db.session.get(Customer, cid) or abort(404)
         level = max(1, min(4, int(request.form.get("level", 1))))
-        rows = [r for r in svc.instalment_rows() if r["customer_id"] == cid
-                and r["bucket"] in svc.OVERDUE_BUCKETS]
-        overdue = sum(r["net"] for r in rows)
-        total = sum(r["net"] for r in svc.instalment_rows() if r["customer_id"] == cid)
+        blocks, _oldest = _letter(cid)
         meta = svc.REMINDER_LEVELS[level]
-        html = render_template("email_reminder.html", cust=cust, rows=rows, overdue=overdue,
-                               total=total, level=level, meta=meta)
+        if not blocks:
+            flash("Nothing is overdue on this account, so no reminder was sent.", "warning")
+            return redirect(url_for("reminder_letter", cid=cid))
+        html = render_template("email_reminder.html", cust=cust, blocks=blocks, level=level, meta=meta)
         ok, msg = emailer.send_email(cust.email, f"{meta['heading']} — account {cust.cust_ref}", html)
         if ok:
-            db.session.add(Reminder(customer_id=cid, level=level, currency=cust.currency,
-                                    amount_overdue=overdue,
-                                    sent_by=(current_user.full_name or current_user.username),
-                                    notes="emailed"))
-            db.session.commit()
+            _log_reminder(cid, level, blocks, "emailed")
         flash(msg, "success" if ok else "danger")
         return redirect(url_for("reminder_letter", cid=cid, level=level))
 
@@ -1311,7 +1376,7 @@ def create_app():
         if export in ("csv", "xlsx", "pdf"):
             headers = ["Month", "Currency"] + rep["methods"] + ["Total"]
             data = []
-            for ccy in ("EGP", "USD"):
+            for ccy in svc.CURRENCIES:
                 for month in sorted(rep["data"][ccy].keys()):
                     d = rep["data"][ccy][month]
                     data.append([month, ccy] + [d.get(mm, 0.0) for mm in rep["methods"]] + [d.get("_total", 0.0)])
@@ -1321,7 +1386,7 @@ def create_app():
     # ---------------- Ledger allocation (manager) ----------------
     @app.route("/allocations", methods=["GET", "POST"])
     @login_required
-    @admin_required
+    @require_perm("allocation")
     def allocations():
         if request.method == "POST":
             act = request.form.get("action")
@@ -1331,7 +1396,7 @@ def create_app():
                                        request.form.get("frm"), request.form.get("to"))
                 flash(f"Allocated {n} customer(s) to the selected controller.", "success")
             elif act == "default":
-                for ccy in ("EGP", "USD"):
+                for ccy in svc.CURRENCIES:
                     v = request.form.get(f"default_{ccy}")
                     set_setting(f"default_owner_{ccy}", v or "")
                 flash("Default owners for new customers saved.", "success")
@@ -1352,7 +1417,7 @@ def create_app():
             headers = ["Controller", "Ccy", "Customers", "Outstanding", "Overdue", "Collected", "Recovery %", "Commission"]
             data = []
             for who in sorted(perf):
-                for ccy in ("EGP", "USD"):
+                for ccy in svc.CURRENCIES:
                     p = perf[who][ccy]
                     if p["customers"] or p["collected"] or p["commission"]:
                         rec = "" if p.get("recovery_pct") is None else round(p["recovery_pct"], 1)
@@ -1371,7 +1436,7 @@ def create_app():
         todays = svc.call_list_for(day, owner_id=owner_id)
         stats = svc.call_stats()
         strat = svc.get_strategy()
-        cap = int(get_setting("call_capacity", "25") or 15)
+        cap = int(get_setting("call_capacity", "25") or 25)
         cooldown = int(get_setting("call_cooldown", "5") or 5)
         upcoming = (db.session.query(CallTask.scheduled_for, db.func.count(CallTask.id))
                     .filter(CallTask.status == "pending")
@@ -1387,9 +1452,9 @@ def create_app():
     @login_required
     def calls_generate():
         start = parse_date(request.form.get("start")) or date.today()
-        days = int(request.form.get("days", 5))
-        cap = int(request.form.get("capacity", 25))
-        cooldown = int(request.form.get("cooldown", 5))
+        days = max(1, min(60, int(request.form.get("days") or 5)))
+        cap = max(1, min(500, int(request.form.get("capacity") or 25)))
+        cooldown = max(0, int(request.form.get("cooldown") or 5))
         owner_id = int(request.form["owner_id"]) if request.form.get("owner_id") else None
         assign = None
         if owner_id:
@@ -1422,8 +1487,10 @@ def create_app():
             if notes:
                 summary += f" {notes}"
             svc.add_note(t.customer_id, who, summary, kind="outcome", call_task_id=tid)
-        flash("Call logged.", "success")
-        return redirect(request.referrer or url_for("calls"))
+            flash("Call logged.", "success")
+        else:
+            flash("That call was already logged.", "warning")
+        return redirect(safe_next(request.referrer))
 
     # ---------------- Controller activity scorecard ----------------
     @app.route("/reports/scorecard")
@@ -1437,7 +1504,7 @@ def create_app():
             headers = ["Controller", "Calls Assigned", "Completed", "Coverage %", "Contacted",
                        "Promises", "Promises Kept", "Keep %", "Collected"]
             data = [[r["controller"], r["assigned"], r["completed"], r["coverage_pct"], r["contacted"],
-                     r["promises"], r["promises_kept"], r["promise_keep_pct"], round(r["collected"])]
+                     r["promises"], r["promises_kept"], r["promise_keep_pct"], " · ".join(f"{a:,.2f} {c}" for c, a in r["collected_ccy"].items())]
                     for r in sc["rows"]]
             return report_download(export, "Controller Scorecard", headers, data, "controller_scorecard")
         return render_template("scorecard.html", sc=sc, start=start, end=end)
@@ -1447,6 +1514,8 @@ def create_app():
     @login_required
     def customer_note(cid):
         db.session.get(Customer, cid) or abort(404)
+        if not (request.form.get("text") or "").strip():
+            return redirect(url_for("customer_detail", cid=cid))
         svc.add_note(cid, (current_user.full_name or current_user.username),
                      request.form.get("text"), kind="note")
         flash("Comment saved.", "success")
@@ -1482,7 +1551,7 @@ def create_app():
         rows = svc.commission_statement_rows(df, dt, controller=ctrl)  # rows[0] = headers
         headers, data = rows[0], rows[1:]
         title = f"Commission Statement — {month}" + (f" — {ctrl}" if ctrl else "")
-        base = f"commission_{month}{('_' + ctrl) if ctrl else ''}".replace(" ", "_")
+        base = re.sub(r"[^A-Za-z0-9_-]+", "_", f"commission_{month}{('_' + ctrl) if ctrl else ''}")
         if fmt == "xlsx":
             import reportexport as rx
             return Response(rx.xlsx_bytes(title, headers, data), mimetype=rx.XLSX_MIME,
@@ -1497,12 +1566,12 @@ def create_app():
         w.writerow([])
         for r in rows:
             w.writerow(r)
-        return Response(buf.getvalue(), mimetype="text/csv",
+        return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",   # the mark makes Excel read Arabic
                         headers={"Content-Disposition": f"attachment; filename={base}.csv"})
 
     @app.route("/commission/targets", methods=["GET", "POST"])
     @login_required
-    @admin_required
+    @require_perm("allocation")
     def commission_targets():
         from models import CommissionTarget
         if request.method == "POST":
@@ -1585,11 +1654,18 @@ def create_app():
             accepted = []
         if not accepted:
             flash("Nothing to import.", "warning"); return redirect(url_for("import_home"))
-        # re-validate against current data for safety (e.g. duplicate ids created meanwhile)
-        # keep only rows whose keys still validate
+        # The rows came back from the browser and the ledger may have changed meanwhile, so they are checked again.
+        accepted, rejected = importer.validate(kind, [dict(r, _row=r.get("_row")) for r in accepted if isinstance(r, dict)])
+        if rejected:
+            flash("The ledger changed since the review (" + "; ".join(f"row {r['row']}: {r['reason']}" for r in rejected[:3])
+                  + "). Nothing was imported. Upload the file again.", "danger")
+            return redirect(url_for("import_home"))
         before = importer.balances_by_customer()
         user = (current_user.full_name or current_user.username)
         result = importer.commit(kind, accepted, user)
+        audit_log("bulk_import", kind, f"{result['created']} row(s) from {request.form.get('filename') or ''}")
+        if trib.is_on():
+            trib.sync_in_background(app)
         after = importer.balances_by_customer()
         meta = dict(user=user, when=datetime.now().strftime("%Y-%m-%d %H:%M"),
                     filename=request.form.get("filename") or "", affected_refs=sorted(result["affected_refs"]))
@@ -1605,7 +1681,7 @@ def create_app():
             b = before.get(ref, {}); a = after.get(ref, {})
             ccy = a.get("currency") or b.get("currency") or ""
             old = b.get("net", 0.0); new = a.get("net", 0.0)
-            move.append(dict(ref=ref, name=a.get("name") or b.get("name") or "", currency=ccy,
+            move.append(dict(ref=ref.split("|")[0], name=a.get("name") or b.get("name") or "", currency=ccy,
                              old=old, change=new - old, new=new))
             t = tot.setdefault(ccy, dict(old=0.0, change=0.0, new=0.0))
             t["old"] += old; t["change"] += (new - old); t["new"] += new
@@ -1640,7 +1716,7 @@ def create_app():
             data = [[r["cust"].cust_ref, r["cust"].name, r["currency"], (r["stage"] or ""),
                      r["total"], r["overdue"], r["pct"], r["provision"], r["net"],
                      (r["legal_date"].isoformat() if r["legal_date"] else "")] for r in ll["rows"]]
-            for ccy in ("EGP", "USD"):
+            for ccy in svc.CURRENCIES:
                 t = ll["totals"][ccy]
                 if t["n"]:
                     data.append([f"TOTAL {ccy}", "", ccy, "", t["gross"], t["overdue"], "", t["provision"], t["net"], ""])
@@ -1650,34 +1726,40 @@ def create_app():
                                default_pct=svc.legal_provision_default(),
                                min_days=int(request.args.get("min_days", 180)))
 
+    def _percent(v):
+        if v and not 0 <= float(v) <= 100:
+            raise ValueError("percent")
+
     @app.route("/legal/transfer", methods=["POST"])
     @login_required
-    @admin_required
+    @require_perm("legal_manage")
     def legal_transfer():
         cid = int(request.form["customer_id"])
+        _percent(request.form.get("provision_pct"))
         svc.transfer_to_legal(cid, request.form.get("reason"), request.form.get("stage"),
                               parse_money(request.form.get("provision_pct")) if request.form.get("provision_pct") else None,
                               (current_user.full_name or current_user.username))
         flash("Account transferred to the legal sub-ledger.", "success")
-        return redirect(request.form.get("next") or url_for("legal_ledger"))
+        return redirect(safe_next(request.form.get("next") or url_for("legal_ledger")))
 
     @app.route("/legal/<int:cid>/update", methods=["POST"])
     @login_required
-    @admin_required
+    @require_perm("legal_manage")
     def legal_update(cid):
+        _percent(request.form.get("provision_pct"))
         svc.update_legal(cid, request.form.get("stage"),
                          parse_money(request.form.get("provision_pct")) if request.form.get("provision_pct") else None,
                          (current_user.full_name or current_user.username))
         flash("Legal case updated.", "success")
-        return redirect(request.form.get("next") or url_for("legal_ledger"))
+        return redirect(safe_next(request.form.get("next") or url_for("legal_ledger")))
 
     @app.route("/legal/<int:cid>/return", methods=["POST"])
     @login_required
-    @admin_required
+    @require_perm("legal_manage")
     def legal_return(cid):
         svc.return_from_legal(cid, (current_user.full_name or current_user.username))
         flash("Account returned to active collections.", "success")
-        return redirect(request.form.get("next") or url_for("legal_ledger"))
+        return redirect(safe_next(request.form.get("next") or url_for("legal_ledger")))
 
     # ---------------- Integrated operating manual / help ----------------
     @app.route("/help")
@@ -1752,7 +1834,9 @@ def create_app():
     def approval_decide(aid, decision):
         from models import db, Approval
         import permissions as perms
-        ap = db.session.get(Approval, aid) or abort(404)
+        ap = db.session.query(Approval).filter_by(id=aid).with_for_update().first() or abort(404)
+        if not perms.can_approve(current_user):
+            abort(403)
         if ap.status != "pending":
             flash("That request has already been decided.", "warning")
             return redirect(url_for("approvals_queue"))
@@ -1768,18 +1852,23 @@ def create_app():
         ap.status = "approved" if decision == "approve" else "rejected"
         ap.approver = (current_user.full_name or current_user.username)
         ap.decided_at = datetime.now()
+        if ap.status == "approved":
+            _apply_approval(ap)              # the decision and the ledger entries are saved together or not at all
         db.session.commit()
         audit("approval_" + ap.status, ap.kind, ap.summary or "")
-        # Apply the authorised action to the ledger (only on approval).
-        if ap.status == "approved":
-            try:
-                _apply_approval(ap)
-            except Exception as e:
-                db.session.rollback()
-                flash(f"Approved, but applying the change failed: {e}", "danger")
-                return redirect(url_for("approvals_queue"))
         flash(f"Request {ap.status}.", "success")
         return redirect(url_for("approvals_queue"))
+
+    def _pound_account(m):
+        """The same machine in pounds: a machine account holds one currency only."""
+        twin = MachineAccount.query.filter_by(customer_id=m.customer_id, currency="EGP", contract_ref=m.contract_ref,
+                                              serial_no=m.serial_no, machine_model=m.machine_model).first()
+        if not twin:
+            twin = MachineAccount(code=svc.next_machine_code(m.customer), customer_id=m.customer_id, currency="EGP", contract_ref=m.contract_ref,
+                                  serial_no=m.serial_no, machine_model=m.machine_model, sold_on=m.sold_on, notes=f"Converted from {m.code}")
+            db.session.add(twin)
+            db.session.flush()
+        return twin
 
     def _apply_approval(ap):
         """Turn an approved reschedule/conversion into actual ledger entries."""
@@ -1789,55 +1878,45 @@ def create_app():
         p = json.loads(ap.payload)
         action = p.get("action")
         cust = db.session.get(Customer, p.get("customer_id"))
-        if action == "date_reschedule":
-            # close the source instalments (rescheduled), create the new EGP/USD schedule
-            for iid in p.get("source_ids", []):
-                src = db.session.get(Instalment, iid)
-                if src:
-                    src.state = "rescheduled"
-            for i, s in enumerate(p.get("schedule", [])):
-                nid = svc.next_deal_inst_id(cust, "RS")
-                db.session.add(Instalment(
-                    inst_id=nid, customer_id=cust.id, currency=p.get("currency"),
-                    account_type="MACHINE", original_amount=s["amount"],
-                    due_date=date.fromisoformat(s["due_date"]),
-                    reference=p.get("agreement_ref"), agreement_ref=p.get("agreement_ref"),
-                    origin="reschedule", state="open", date_raised=date.today(),
-                    description="Rescheduled instalment"))
-                db.session.flush()
-            db.session.commit()
-            audit("reschedule_applied", (cust.cust_ref if cust else ""), ap.summary or "")
-        elif action == "currency_conversion":
-            agreed = p.get("agreed_rate")
+        if action in ("date_reschedule", "currency_conversion"):
+            convert = action == "currency_conversion"
+            rc.lock_customer(cust.id)
+            open_rows = {r["id"]: r for r in svc.open_instalments(cust.id)}
+            picked = [open_rows.get(iid) for iid in p.get("source_ids", [])]
+            now = round(sum(r["net"] for r in picked if r), 2)
+            asked = round(float(p.get("total_usd") if convert else p.get("total")), 2)
+            if not picked or None in picked or now != asked:
+                raise rc.ReceiptError(f"What is owed on these instalments has changed since the request (it was {asked:,.2f} and is now "
+                                      f"{now:,.2f}), probably because of a receipt. Reject this request and raise a new one.")
+            first = db.session.get(Instalment, picked[0]["id"])
+            machine_id, invoice, kind = first.machine_id, first.trib_invoice, first.account_type or "MACHINE"
             orig_rates = p.get("orig_rates", {})
-            for iid in p.get("source_ids", []):
-                src = db.session.get(Instalment, iid)
-                if not src:
-                    continue
-                # capture the original rate used (stored or the confirmed legacy rate) for the report
-                if src.orig_fx_rate is None:
-                    lr = orig_rates.get(str(iid)) or p.get("legacy_rate")
-                    if lr:
-                        src.orig_fx_rate = lr
-                src.state = "converted"
-                src.converted_rate = agreed
-                src.agreement_ref = p.get("agreement_ref")
-            # create the new EGP instalment(s)
+            for r in picked:                 # closed for what was still owed; what had been paid stays paid
+                src = db.session.get(Instalment, r["id"])
+                src.state = "converted" if convert else "rescheduled"
+                src.closed_on, src.closed_amount = date.today(), Decimal(str(r["net"]))
+                src.agreement_ref = p.get("agreement_ref") or src.agreement_ref
+                if convert:
+                    if src.orig_fx_rate is None:
+                        src.orig_fx_rate = orig_rates.get(str(src.id)) or p.get("legacy_rate")
+                    src.converted_rate = p.get("agreed_rate")
+            if convert and machine_id:
+                machine_id = _pound_account(db.session.get(MachineAccount, machine_id)).id
             for s in p.get("schedule", []):
-                nid = svc.next_deal_inst_id(cust, "CV")
-                new_i = Instalment(
-                    inst_id=nid, customer_id=cust.id, currency="EGP", account_type="MACHINE",
-                    original_amount=s["amount"], due_date=date.fromisoformat(s["due_date"]),
-                    reference=p.get("agreement_ref"), agreement_ref=p.get("agreement_ref"),
-                    origin="conversion", state="open", date_raised=date.today(),
-                    description="USD→EGP currency conversion")
-                db.session.add(new_i); db.session.flush()
-            db.session.commit()
-            audit("conversion_applied", (cust.cust_ref if cust else ""), ap.summary or "")
+                db.session.add(Instalment(
+                    inst_id=svc.next_deal_inst_id(cust, "CV" if convert else "RS"), customer_id=cust.id,
+                    currency="EGP" if convert else p.get("currency"), account_type=kind, machine_id=machine_id, trib_invoice=invoice,
+                    original_amount=Decimal(str(s["amount"])), due_date=date.fromisoformat(s["due_date"]),
+                    reference=p.get("agreement_ref"), agreement_ref=p.get("agreement_ref"), security=first.security,
+                    origin="conversion" if convert else "reschedule", state="open", date_raised=date.today(),
+                    description="USD→EGP currency conversion" if convert else "Rescheduled instalment"))
+                db.session.flush()
         elif action == "parts_over_limit":
             # The sale already stands; approval is the management release/acknowledgement.
-            audit("parts_over_limit_released", (cust.cust_ref if cust else ""), ap.summary or "")
+            pass
 
+    import web
+    web.register(app, audit=audit, require_perm=require_perm, safe_next=safe_next)
     return app
 
 
@@ -1861,4 +1940,4 @@ def _notify_approvers(kind, summary, requester_id=None):
 app = create_app()
 
 if __name__ == "__main__":
-    app.run(debug=True, port=int(os.environ.get("PORT", 5000)))
+    app.run(port=int(os.environ.get("PORT", 5000)))

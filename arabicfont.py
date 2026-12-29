@@ -1,5 +1,6 @@
 """Embedded Amiri font (SIL OFL) so PDF reports can render Arabic on any host."""
-import base64, os, tempfile
+import base64
+import io
 
 _registered = False
 
@@ -9,11 +10,7 @@ def register(name="Amiri"):
         return name
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    path = os.path.join(tempfile.gettempdir(), "collecta_amiri.ttf")
-    if not os.path.exists(path):
-        with open(path, "wb") as fh:
-            fh.write(base64.b64decode(_FONT_B64))
-    pdfmetrics.registerFont(TTFont(name, path))
+    pdfmetrics.registerFont(TTFont(name, io.BytesIO(base64.b64decode(_FONT_B64))))
     _registered = True
     return name
 

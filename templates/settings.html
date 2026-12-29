@@ -5,7 +5,7 @@
 <div class="col-lg-4"><div class="card shadow-sm"><div class="card-body">
   <h6>Currency / FX</h6>
   <p class="small text-muted">USD → EGP rate used for the EGP-equivalent memo total. Native EGP/USD figures are never converted.</p>
-  <form method="post"><input type="hidden" name="section" value="fx">
+  <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="section" value="fx">
     <div class="mb-2"><label class="form-label small">1 USD =</label>
       <div class="input-group input-group-sm"><input class="form-control" name="fx_rate" value="{{ v.fx_rate }}"><span class="input-group-text">EGP</span></div></div>
       <div class="mt-2"><label class="form-label small">Sales/maintenance clearance limit (days overdue)</label>
@@ -16,7 +16,7 @@
 </div></div></div>
 <div class="col-lg-4"><div class="card shadow-sm"><div class="card-body">
   <h6>Email (SMTP) {% if email_ready %}<span class="badge bg-success">configured</span>{% else %}<span class="badge bg-secondary">not set</span>{% endif %}</h6>
-  <form method="post"><input type="hidden" name="section" value="email">
+  <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="section" value="email">
     <div class="mb-1"><input class="form-control form-control-sm" name="smtp_host" placeholder="SMTP host" value="{{ v.smtp_host }}"></div>
     <div class="mb-1"><input class="form-control form-control-sm" name="smtp_port" placeholder="Port (587)" value="{{ v.smtp_port }}"></div>
     <div class="mb-1"><input class="form-control form-control-sm" name="smtp_user" placeholder="Username" value="{{ v.smtp_user }}"></div>
@@ -30,7 +30,7 @@
 <div class="col-lg-4"><div class="card shadow-sm"><div class="card-body">
   <h6>Database</h6>
   <p class="small text-muted">Currently using <b>{{ current_db }}</b>. To move to shared multi-user mode, paste your <b>Neon</b> connection string and restart the app.</p>
-  <form method="post"><input type="hidden" name="section" value="database">
+  <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="section" value="database">
     <div class="mb-2"><input class="form-control form-control-sm" name="database_url" placeholder="postgresql+psycopg://…neon.tech/neondb?sslmode=require"></div>
     <button class="btn btn-sm btn-outline-warning">Save DB URL (.env)</button>
   </form>
@@ -38,7 +38,7 @@
 <div class="col-lg-4"><div class="card shadow-sm"><div class="card-body">
   <h6>Collection strategy (call scheduler)</h6>
   <p class="small text-muted">Drives how the call scheduler prioritises overdue customers.</p>
-  <form method="post"><input type="hidden" name="section" value="strategy">
+  <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="section" value="strategy">
     <div class="mb-2"><label class="form-label small">Strategy</label>
       <select class="form-select form-select-sm" name="call_strategy">
         {% for key,s in strategies.items() %}<option value="{{key}}" {{ 'selected' if v.call_strategy==key }}>{{ s.label }}</option>{% endfor %}</select></div>
@@ -48,13 +48,14 @@
       <div class="col"><label class="form-label small">Cool-down (days)</label>
         <input class="form-control form-control-sm" name="call_cooldown" value="{{ v.call_cooldown }}"></div>
     </div>
+    <div class="mt-2"><label class="form-label small">Weekend (no calls are planned)</label><select class="form-select form-select-sm" name="weekend">{% for k,w in WEEKENDS.items() %}<option value="{{ k }}" {{ 'selected' if v.weekend==k }}>{{ w[0] }}</option>{% endfor %}</select></div>
     <button class="btn btn-sm btn-primary mt-2" style="background:#1f3864;border:0;">Save strategy</button>
   </form>
 </div></div></div>
 <div class="col-lg-8"><div class="card shadow-sm"><div class="card-body">
   <h6>Commission rates by ageing bucket</h6>
   <p class="small text-muted">Controllers earn commission on collections, weighted by the bucket the money was collected from. Older debt is harder — give it a higher rate.</p>
-  <form method="post"><input type="hidden" name="section" value="commission">
+  <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="section" value="commission">
     <div class="mb-2" style="max-width:360px;"><label class="form-label small">Default owner share (%) — used where a bucket has no specific split</label>
       <div class="input-group input-group-sm"><input class="form-control" name="owner_share" value="{{ '%.0f'|format(owner_share) }}"><span class="input-group-text">% to owner</span></div></div>
     <div class="mb-2" style="max-width:360px;"><label class="form-label small">Default doubtful-debt provision for legal accounts (%)</label>
@@ -77,7 +78,7 @@
 <div class="col-lg-4"><div class="card shadow-sm"><div class="card-body">
   <h6>Branding (white-label)</h6>
   <p class="small text-muted">Product name appears in the app; organisation name and logo appear on the pages, letters and printed reports.</p>
-  <form method="post" enctype="multipart/form-data"><input type="hidden" name="section" value="branding">
+  <form method="post" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="section" value="branding">
     <div class="mb-2"><label class="form-label small">Product name</label>
       <input class="form-control form-control-sm" name="product_name" value="{{ brand.product }}"></div>
     <div class="mb-2"><label class="form-label small">Organisation name</label>

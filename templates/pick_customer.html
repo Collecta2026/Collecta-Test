@@ -4,12 +4,12 @@
 <p class="text-muted small">{{ intro }}</p>
 <div class="card shadow-sm" style="max-width:640px;"><div class="card-body">
 {% if customers %}
-<form method="post" class="row g-2 align-items-end">
+<form method="post" class="row g-2 align-items-end"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div class="col-md-9">
     <label class="form-label small">Customer</label>
-    <select class="form-select form-select-sm" name="cid" required>
+    <select class="form-select form-select-sm pick" name="cid" id="cust" required>
       <option value="">— choose customer —</option>
-      {% for c in customers %}<option value="{{ c.id }}">{{ c.cust_ref }} · {{ c.name }} ({{ c.currency }})</option>{% endfor %}
+      {% for c in customers %}<option value="{{ c.id }}">{{ c.label }} ({{ c.currency }})</option>{% endfor %}
     </select>
   </div>
   <div class="col-md-3">

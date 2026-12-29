@@ -5,7 +5,7 @@
     {% if has_org_logo %}<div class="text-center mb-3"><img src="{{ url_for('brand_org_logo') }}" style="max-height:70px;max-width:80%" alt="{{ org_name }}"></div>{% endif %}
     <div class="text-center mb-2"><img src="{{ url_for('static', filename='logo.svg') }}" style="max-width:210px;width:100%" alt="{{ product_name }}"></div>
     <p class="text-muted small mb-4">Credit Control &amp; Collections · {{ org_name }}</p>
-    <form method="post">
+    <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <div class="mb-3"><label class="form-label">Username</label>
         <input class="form-control" name="username" autofocus required></div>
       <div class="mb-3"><label class="form-label">Password</label>

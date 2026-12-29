@@ -6,11 +6,12 @@
   <h3 style="color:{{ '#c00000' if level>=3 else '#1f3864' }};">{{ meta.heading }}</h3>
   <p>Dear Sir/Madam,</p>
   <p>{{ meta.body }}</p>
-  <table cellpadding="6" style="border-collapse:collapse;font-size:14px;">
-    <tr style="background:#1f3864;color:#fff;"><th align="left">Instalment</th><th align="left">Due</th><th align="right">Days</th><th align="right">Amount ({{ cust.currency }})</th></tr>
-    {% for r in rows %}<tr><td>{{ r.inst_id }}</td><td>{{ r.due_date }}</td><td align="right">{{ r.days_overdue }}</td><td align="right">{{ '%.0f'|format(r.net) }}</td></tr>{% endfor %}
-    <tr style="font-weight:bold;border-top:2px solid #1f3864;"><td colspan="3">Total overdue</td><td align="right">{{ '%.0f'|format(overdue) }} {{ cust.currency }}</td></tr>
-  </table>
+  {% for b in blocks %}<table cellpadding="6" style="border-collapse:collapse;font-size:14px;margin-bottom:14px;">
+    <tr style="background:#1f3864;color:#fff;"><th align="left">Instalment</th><th align="left">Due</th><th align="right">Days</th><th align="right">Amount ({{ b.currency }})</th></tr>
+    {% for r in b.rows %}<tr><td>{{ r.inst_id }}</td><td>{{ r.due_date }}</td><td align="right">{{ r.days_overdue }}</td><td align="right">{{ r.net|money }}</td></tr>{% endfor %}
+    <tr style="font-weight:bold;border-top:2px solid #1f3864;"><td colspan="3">Total overdue</td><td align="right">{{ b.overdue|money(b.currency) }}</td></tr>
+    {% if b.credit %}<tr><td colspan="3">Money on account</td><td align="right">{{ b.credit|money(b.currency) }}</td></tr>{% endif %}
+  </table>{% endfor %}
   <p>If payment has already been made, please disregard this notice. To discuss your account, reply to this email or contact our Credit Control Department.</p>
   <p>Yours faithfully,<br>Credit Control<br><span style="color:#777;">{{ org_name }}</span></p>
 </div>

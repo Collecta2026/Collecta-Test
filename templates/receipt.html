@@ -1,0 +1,34 @@
+{% extends "base.html" %}{% block title %}{{ r.number }}{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 noprint">
+  <h4 class="mb-0" style="color:#1f3864;">Receipt {{ r.number }}</h4>
+  <div><a class="btn btn-sm btn-outline-secondary" href="{{ url_for('receipts_list') }}">All receipts</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('customer_detail', cid=r.customer_id) }}">Customer</a>
+    {% if can('collections') %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('collections') }}">+ Another receipt</a>{% endif %}
+    <button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;" onclick="window.print()">Print / PDF</button></div>
+</div>
+{% if not r.live %}<div class="alert alert-secondary py-2"><b>Reversed from {{ r.reversed_on }}</b> by {{ r.reversed_by }}: {{ r.reverse_reason }}</div>{% endif %}
+{% if r.trib_status %}<div class="alert py-2 noprint alert-{{ 'success' if r.trib_status=='approved' else ('danger' if r.trib_status in ('error','rejected','bounced') else 'light border') }}">TriB: <b>{{ trib_labels.get(r.trib_status, r.trib_status) }}</b>{% if r.trib_message %} · {{ r.trib_message }}{% endif %}</div>{% endif %}
+<div class="card shadow-sm" style="max-width:860px;"><div class="card-body p-4">
+  <div class="d-flex justify-content-between mb-3">
+    <div><div class="text-muted small">{{ 'Credit note to' if r.method=='Credit note' else ('Refunded to' if r.amount<0 else 'Received from') }}</div><div class="fs-5 fw-bold"><bdi>{{ r.customer.name }}</bdi></div>
+      <div class="small text-muted">{{ r.customer.cust_ref }}{% if r.customer.account_no %} · A/C {{ r.customer.account_no }}{% endif %}{% if r.machine %} · Machine {{ r.machine.label }}{% elif r.account_type=='PARTS' %} · Parts &amp; accessories{% endif %}</div></div>
+    <div class="text-end"><div class="text-muted small">Receipt {{ r.number }} · {{ r.received_on }}</div><div class="fs-3 fw-bold {{ 'text-decoration-line-through text-muted' if not r.live }}" style="color:#1f3864;">{{ (r.amount|abs)|money(r.currency) }}</div></div>
+  </div>
+  <div class="small mb-3">{{ r.method }}{% if r.cheque_number %} no. <b>{{ r.cheque_number }}</b>{% if r.cheque_bank %}, {{ r.cheque_bank }}{% endif %}{% if r.cheque_due_date %}, due {{ r.cheque_due_date }}{% endif %}{% endif %}{% if r.txn_ref %} · Ref {{ r.txn_ref }}{% endif %}{% if r.received_by %} · Received by {{ r.received_by }}{% endif %}{% if r.comments %}<br>{{ r.comments }}{% endif %}</div>
+  <table class="table table-sm"><thead><tr><th>Set against</th><th>Due</th><th>Paid from</th><th class="money">Amount</th></tr></thead><tbody>
+  {% for c in lines %}<tr class="{{ 'text-muted text-decoration-line-through' if c.reversed_on }}"><td>{{ c.instalment.inst_id }}{% if c.instalment.trib_invoice %} <span class="text-muted small">{{ c.instalment.trib_invoice }}</span>{% endif %}</td>
+    <td>{{ c.instalment.due_date or '—' }}</td><td>{{ c.applied_on }}</td><td class="money">{{ c.amount|money(r.currency) }}</td></tr>{% endfor %}
+  {% if free %}<tr><td colspan="3">{{ 'Held on account' if free>0 else 'Taken from money on account' }}</td><td class="money">{{ (free|abs)|money(r.currency) }}</td></tr>{% endif %}
+  {% if not lines and not free %}<tr><td colspan="4" class="text-muted">Nothing is set against an instalment.</td></tr>{% endif %}</tbody></table>
+</div></div>
+{% if r.live and can('receipt_reverse') and r.origin != 'trib' %}
+<div class="card shadow-sm mt-3 noprint" style="max-width:860px;"><div class="card-body">
+  <h6>Reverse this receipt</h6>
+  <p class="small text-muted mb-2">For a mistake or a returned cheque. The receipt stays on record and the instalments it paid open again from the date you choose.{% if r.trib_status %} Treasury is told in TriB.{% endif %}</p>
+  <form method="post" action="{{ url_for('receipt_reverse', rid=r.id) }}" class="row g-2 align-items-end" onsubmit="return confirm('Reverse receipt {{ r.number }}?')"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="col-auto"><label class="form-label small mb-0">Date</label><input type="date" class="form-control form-control-sm" name="date" value="{{ today() }}" min="{{ r.received_on }}" max="{{ today() }}" required></div>
+    <div class="col"><label class="form-label small mb-0">Reason</label><input class="form-control form-control-sm" name="reason" maxlength="200" required placeholder="e.g. entered twice"></div>
+    <div class="col-auto"><button class="btn btn-sm btn-danger">Reverse receipt</button></div></form>
+</div></div>{% elif r.live and r.origin=='trib' %}<p class="small text-muted mt-3 noprint">This was recorded in TriB. Cancel it there and Collecta follows.</p>{% endif %}
+{% endblock %}

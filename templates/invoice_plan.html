@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block title %}Instalment plan{% endblock %}
+{% block content %}
+<h4 style="color:#1f3864;">Instalment plan for invoice {{ i.trib_invoice }}</h4>
+<p class="text-muted small"><bdi>{{ cust.name }}</bdi> · {{ i.description or '' }}{% if i.machine %} · machine account {{ i.machine.code }}{% endif %}. The invoice came from TriB as one amount. Set the instalments agreed in the contract; the total stays the same.</p>
+<div class="card shadow-sm"><div class="card-body"><form method="post" class="row g-3"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <div class="col-md-3"><label class="form-label small">Invoice total</label><div class="form-control form-control-sm bg-light fw-bold">{{ i.original_amount|money(i.currency) }}</div></div>
+  <div class="col-md-3"><label class="form-label small">Down payment (due {{ i.date_raised }})</label><input class="form-control form-control-sm" name="down" inputmode="decimal" placeholder="0"></div>
+  <div class="col-md-2"><label class="form-label small">Number of instalments</label><input type="number" min="1" max="360" class="form-control form-control-sm" name="count" value="12" required></div>
+  <div class="col-md-2"><label class="form-label small">First due date</label><input type="date" class="form-control form-control-sm" name="first_due" required></div>
+  <div class="col-md-2"><label class="form-label small">Every</label><select class="form-select form-select-sm" name="freq_days">{% for d,l in [(30,'month'),(60,'2 months'),(90,'3 months'),(120,'4 months'),(180,'6 months'),(360,'year')] %}<option value="{{ d }}">{{ l }}</option>{% endfor %}</select></div>
+  <div class="col-md-4"><label class="form-label small">Contract reference</label><input class="form-control form-control-sm" name="contract_ref" maxlength="120" value="{{ i.machine.contract_ref if i.machine else (i.reference or '') }}"></div>
+  <div class="col-md-3"><label class="form-label small">Security</label><input class="form-control form-control-sm" name="security" value="Contract" maxlength="60"></div>
+  {% if i.currency=='USD' %}<div class="col-md-3"><label class="form-label small">Contract rate (1 USD = EGP)</label><input class="form-control form-control-sm" name="orig_fx_rate" inputmode="decimal"></div>{% endif %}
+  <div class="col-12"><button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;">Set the plan</button> <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('trib_home') }}">Cancel</a></div>
+</form></div></div>
+{% endblock %}

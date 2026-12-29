@@ -6,6 +6,7 @@ Flow: download an Excel template (with an Instructions/mapping sheet) -> paste r
 import io
 import csv
 from datetime import datetime, date
+from decimal import Decimal, InvalidOperation
 
 import services as svc
 
@@ -16,10 +17,13 @@ SPECS = {
         columns=[
             ("cust_ref", "Customer Ref", "No", "Leave blank for a new customer and Collecta assigns the next code; or give an existing ref", "(blank) or EGP049"),
             ("customer_name", "Customer Name", "If new", "Required for a new customer", "شركة النور"),
-            ("currency", "Currency", "If new", "EGP or USD (must match an existing customer)", "EGP"),
+            ("currency", "Currency", "If new", "EGP or USD. Blank = the customer's main currency", "EGP"),
             ("account_no", "Account No", "No", "Optional account number for a new customer", "900123"),
             ("inst_id", "Instalment ID", "Yes", "Unique ID for this instalment", "EGP049-01"),
             ("account_type", "Account Type", "No", "MACHINE (default) or PARTS for spare-parts/accessories credit", "MACHINE"),
+            ("machine", "Machine Account", "No", "Code of the customer's machine account, or a new code to create it (e.g. EGP049-M01)", "EGP049-M01"),
+            ("machine_model", "Machine Model", "No", "For a new machine account", "CBCT X5"),
+            ("serial_no", "Serial No", "No", "For a new machine account", "SN-10025"),
             ("original_amount", "Original Amount", "Yes", "Instalment amount (number, no currency symbol)", "50000"),
             ("due_date", "Due Date", "Yes", "Date the instalment is due (YYYY-MM-DD)", "2026-03-15"),
             ("date_raised", "Date Raised", "No", "Date the instalment was raised (YYYY-MM-DD)", "2026-01-15"),
@@ -31,7 +35,7 @@ SPECS = {
     "payments": dict(
         title="Payments (receipts)",
         columns=[
-            ("inst_id", "Instalment ID", "Yes", "The instalment this receipt pays (must already exist)", "EGP049-01"),
+            ("inst_id", "Instalment ID", "Yes", "The instalment this receipt pays (must already exist). Rows with the same customer, date, method and Transaction Ref become one receipt", "EGP049-01"),
             ("amount", "Amount", "Yes", "Amount received (number, no currency symbol)", "20000"),
             ("method", "Method", "Yes", "Cash / Cheque / Bank Transfer / Card / Other", "Bank Transfer"),
             ("collected_on", "Collected On", "Yes", "Actual date received (YYYY-MM-DD)", "2026-05-02"),
@@ -62,8 +66,8 @@ def build_template(kind):
     # two example rows (grey) the user overwrites
     grey = Font(color="9AA0A6", italic=True)
     if kind == "instalments":
-        ex1 = ["", "شركة النور", "EGP", "900123", "NEW-01", "50000", "2026-03-15", "2026-01-15", "Cheque", "CHQ-88213", "new customer — ref left blank, auto-assigned"]
-        ex2 = ["EGP001", "", "", "", "EGP001-99", "25000", "2026-06-15", "", "Trust Receipt", "TR-9", "existing customer — give its ref"]
+        ex1 = ["", "شركة النور", "EGP", "900123", "NEW-01", "MACHINE", "", "", "", "50000", "2026-03-15", "2026-01-15", "Cheque", "CHQ-88213", "new customer — ref left blank, auto-assigned"]
+        ex2 = ["EGP001", "", "", "", "EGP001-99", "MACHINE", "EGP001-M01", "CBCT X5", "SN-10025", "25000", "2026-06-15", "", "Trust Receipt", "TR-9", "existing customer — give its ref"]
     else:
         ex1 = [c[4] for c in spec["columns"]]
         ex2 = ["EGP049-01", "10000", "Cash", "2026-06-02", "RCPT-1202", ""]
@@ -151,19 +155,24 @@ def _to_amount(v):
     if v is None or str(v).strip() == "":
         return None
     try:
-        return float(str(v).replace(",", "").replace(" ", ""))
-    except ValueError:
+        d = Decimal(str(v).replace(",", "").replace(" ", ""))
+        if not d.is_finite() or abs(d) >= Decimal("1e12"):
+            return "ERR"
+        return float(d.quantize(Decimal("0.01"), rounding="ROUND_HALF_UP"))
+    except (InvalidOperation, ValueError):
         return "ERR"
 
 
 # ---------------- validation ----------------
 def validate(kind, rows):
     """Return (accepted, rejected). accepted rows are normalized dicts ready to commit."""
-    from models import Customer, Instalment
+    from models import Customer, Instalment, MachineAccount
     accepted, rejected = [], []
     existing_cust = {c.cust_ref.upper(): c for c in Customer.query.all() if c.cust_ref}
     existing_inst = {i.inst_id.upper() for i in Instalment.query.all() if i.inst_id}
     seen_inst = set()
+    machines = {m.code.upper(): m for m in MachineAccount.query.all()}
+    new_machines = {}
 
     if kind == "instalments":
         for r in rows:
@@ -180,6 +189,11 @@ def validate(kind, rows):
                 errs.append("Original Amount must be a positive number")
             if due in (None, "ERR"): errs.append("Due Date is missing or unreadable")
             if raised == "ERR": errs.append("Date Raised is unreadable")
+            elif raised and raised > date.today(): errs.append("Date Raised is in the future")
+            if len(inst_id) > 30: errs.append("Instalment ID is longer than 30 characters")
+            atype = str(r.get("account_type") or "MACHINE").strip().upper()
+            if atype not in ("MACHINE", "PARTS"): errs.append("Account Type must be MACHINE or PARTS")
+            mcode = str(r.get("machine") or "").strip()
             if ref:
                 cust = existing_cust.get(ref.upper())
                 is_new_customer = cust is None
@@ -187,14 +201,21 @@ def validate(kind, rows):
                     if not name: errs.append("Customer Name is required for a new customer")
                     if ccy not in ("EGP", "USD"): errs.append("Currency (EGP/USD) is required for a new customer")
                 else:
-                    if ccy and ccy != cust.currency:
-                        errs.append(f"Currency {ccy} does not match existing customer ({cust.currency})")
                     ccy = ccy or cust.currency
+                    if ccy not in ("EGP", "USD"): errs.append("Currency must be EGP or USD")
             else:
                 # blank ref -> a new customer; Collecta will auto-assign the next code
                 is_new_customer = True
                 if not name: errs.append("Provide a Customer Ref, or a Customer Name for a new customer")
                 if ccy not in ("EGP", "USD"): errs.append("Currency (EGP/USD) is required for a new customer")
+            if mcode:
+                m = machines.get(mcode.upper())
+                owner = (existing_cust.get(ref.upper()).id if ref and existing_cust.get(ref.upper()) else None)
+                known = (m.customer_id, m.currency) if m else new_machines.setdefault(mcode.upper(), (owner or ref.upper() or _norm(name), ccy))
+                if len(mcode) > 40: errs.append("Machine Account is longer than 40 characters")
+                if known[0] != (owner or ref.upper() or _norm(name)): errs.append(f"Machine Account {mcode} belongs to another customer")
+                elif known[1] != ccy: errs.append(f"Machine Account {mcode} is in {known[1]}")
+                if atype == "PARTS": errs.append("Parts are not linked to a machine account")
             if inst_id and inst_id.upper() in existing_inst:
                 errs.append("Instalment ID already exists in the system")
             if inst_id and inst_id.upper() in seen_inst:
@@ -206,7 +227,9 @@ def validate(kind, rows):
                 accepted.append(dict(_row=r["_row"], cust_ref=ref, customer_name=name,
                                      currency=ccy,
                                      account_no=str(r.get("account_no") or "").strip() or None,
-                                     inst_id=inst_id, original_amount=amt,
+                                     inst_id=inst_id, original_amount=amt, account_type=atype, machine=mcode or None,
+                                     machine_model=str(r.get("machine_model") or "").strip() or None,
+                                     serial_no=str(r.get("serial_no") or "").strip() or None,
                                      due_date=due.isoformat() if due else None,
                                      date_raised=raised.isoformat() if isinstance(raised, date) else None,
                                      security=str(r.get("security") or "").strip() or None,
@@ -217,6 +240,10 @@ def validate(kind, rows):
     else:  # payments
         inst_by_id = {i.inst_id.upper(): i for i in Instalment.query.all() if i.inst_id}
         cust_by_id = {c.id: c for c in Customer.query.all()}
+        left = {r["inst_id"].upper(): Decimal(str(r["net"])) for r in svc.instalment_rows()}
+        from receipts import METHODS
+        method_of = {_norm(m): m for m in METHODS}
+        method_of.update(transfer="Bank Transfer", bank="Bank Transfer", check="Cheque")
         for r in rows:
             errs = []
             inst_id = str(r.get("inst_id") or "").strip()
@@ -228,7 +255,16 @@ def validate(kind, rows):
             if amt in (None, "ERR") or (isinstance(amt, float) and amt <= 0):
                 errs.append("Amount must be a positive number")
             if not method: errs.append("Method is required")
+            elif _norm(method) not in method_of: errs.append("Method must be " + " / ".join(METHODS))
             if on in (None, "ERR"): errs.append("Collected On is missing or unreadable")
+            elif on > date.today(): errs.append("Collected On is in the future")
+            if not errs:
+                method = method_of[_norm(method)]
+                owed = left.get(inst_id.upper(), Decimal(0))
+                if Decimal(str(amt)) > owed:
+                    errs.append(f"Only {owed:,.2f} is owed on {inst_id}. Enter the full receipt under Collections to hold the rest on account")
+                else:
+                    left[inst_id.upper()] = owed - Decimal(str(amt))
             if errs:
                 rejected.append(dict(row=r["_row"], key=inst_id, reason="; ".join(errs)))
             else:
@@ -246,16 +282,16 @@ def validate(kind, rows):
 
 # ---------------- balances snapshot ----------------
 def balances_by_customer():
-    """cust_ref -> dict(name, currency, net)."""
+    """"cust_ref|currency" -> dict(ref, name, currency, net). A customer with two currencies has two lines."""
     out = {}
     for b in svc.customer_balances():
-        out[b["cust_ref"].upper()] = dict(name=b["customer"], currency=b["currency"], net=b["total"])
+        out[f"{b['cust_ref'].upper()}|{b['currency']}"] = dict(ref=b["cust_ref"], name=b["customer"], currency=b["currency"], net=b["total"])
     return out
 
 
 # ---------------- commit ----------------
 def commit(kind, accepted, user):
-    from models import db, Customer, Instalment, Collection
+    from models import db, Customer, Instalment, MachineAccount
     created = 0
     affected_refs = set()
     new_customers = []
@@ -285,35 +321,40 @@ def commit(kind, accepted, user):
                 db.session.add(cust); db.session.flush()
                 cust_by_ref[ref.upper()] = cust
                 new_customers.append(ref)
-            inst = Instalment(inst_id=a["inst_id"], customer_id=cust.id, currency=cust.currency,
-                              account_type=((a.get("account_type") or "MACHINE").strip().upper()
-                                            if (a.get("account_type") or "").strip().upper() in ("MACHINE", "PARTS") else "MACHINE"),
-                              original_amount=a["original_amount"],
+            machine = None
+            if a.get("machine"):
+                machine = MachineAccount.query.filter(db.func.upper(MachineAccount.code) == a["machine"].upper()).first()
+                if machine is None:
+                    machine = MachineAccount(code=a["machine"], customer_id=cust.id, currency=a["currency"], machine_model=a.get("machine_model"),
+                                             serial_no=a.get("serial_no"), contract_ref=a.get("reference"))
+                    db.session.add(machine); db.session.flush()
+            raised = date.fromisoformat(a["date_raised"]) if a.get("date_raised") else date.today()
+            inst = Instalment(inst_id=a["inst_id"], customer_id=cust.id, currency=a["currency"], account_type=a["account_type"],
+                              original_amount=Decimal(str(a["original_amount"])), machine_id=machine.id if machine else None,
                               due_date=date.fromisoformat(a["due_date"]) if a.get("due_date") else None,
-                              date_raised=date.fromisoformat(a["date_raised"]) if a.get("date_raised") else None,
+                              date_raised=raised, state="open", origin="original",
                               security=a.get("security"), reference=a.get("reference"),
                               description=a.get("description"))
             db.session.add(inst); created += 1
-            affected_refs.add(ref.upper())
+            affected_refs.add(f"{ref.upper()}|{a['currency']}")
         db.session.commit()
     else:
-        inst_by_id = {i.inst_id.upper(): i for i in Instalment.query.all() if i.inst_id}
-        cust_ref_by_id = {c.id: c.cust_ref for c in Customer.query.all()}
+        import receipts as rc
+        import trib
+        groups = {}
         for a in accepted:
-            inst = inst_by_id.get(a["inst_id"].upper())
-            if not inst:
-                continue
-            on = date.fromisoformat(a["collected_on"])
-            dov = (on - inst.due_date).days if inst.due_date else None
-            bucket = svc.bucket_for(dov)
-            col = Collection(instalment_id=inst.id, customer_id=inst.customer_id,
-                             currency=inst.currency, amount=a["amount"], method=a["method"],
-                             collected_on=on, txn_ref=a.get("txn_ref"),
-                             received_by=a.get("received_by") or user,
-                             bucket_at_collection=bucket)
-            db.session.add(col); created += 1
-            ref = cust_ref_by_id.get(inst.customer_id)
-            if ref: affected_refs.add(ref.upper())
+            inst = Instalment.query.filter_by(inst_id=a["inst_id"]).first()
+            key = (inst.customer_id, inst.account_type or "MACHINE", inst.currency, a["method"], a["collected_on"], a.get("txn_ref") or "",
+                   a.get("received_by") or user, "" if a.get("txn_ref") else a["inst_id"])
+            groups.setdefault(key, []).append((inst.id, Decimal(str(a["amount"]))))
+        for (cid, atype, ccy, method, on, ref, by, _x), split in groups.items():
+            cust = db.session.get(Customer, cid)
+            on = date.fromisoformat(on)
+            rc.post(cust, atype, ccy, sum(p for _i, p in split), method, on, by, split, txn_ref=ref, origin="import",
+                    cheque_number=(ref or "-") if method == "Cheque" else None, cheque_due_date=on if method == "Cheque" else None,
+                    comments="Bulk import", trib_status=trib.new_receipt_status(on), commit=False)
+            created += 1
+            affected_refs.add(f"{cust.cust_ref.upper()}|{ccy}")
         db.session.commit()
     return dict(created=created, affected_refs=affected_refs, new_customers=new_customers)
 
@@ -343,7 +384,7 @@ def build_audit(kind, meta, accepted, rejected, before, after):
         b = before.get(ref, {}); a = after.get(ref, {})
         ccy = a.get("currency") or b.get("currency") or ""
         old = b.get("net", 0.0); new = a.get("net", 0.0)
-        bs.append([ref, a.get("name") or b.get("name") or "", ccy, round(old, 2),
+        bs.append([ref.split("|")[0], a.get("name") or b.get("name") or "", ccy, round(old, 2),
                    round(new - old, 2), round(new, 2)])
         t = tot.setdefault(ccy, [0.0, 0.0]); t[0] += old; t[1] += new
     for w, col in zip((14, 34, 10, 16, 14, 16), "ABCDEF"):
@@ -382,12 +423,12 @@ def projected(kind, accepted, before):
         if kind == "instalments":
             ref = (a.get("cust_ref") or "").strip()
             if ref:
-                key = ref.upper(); disp = ref
+                key = f"{ref.upper()}|{a['currency']}"; disp = ref
             else:  # blank ref -> new customer grouped by name; ref auto-assigned at commit
                 key = "NEW:" + _norm(a.get("customer_name")) + ":" + (a.get("currency") or "")
                 disp = "(auto)"
         else:
-            key = a.get("_ref")
+            key = f"{a.get('_ref')}|{a['currency']}"
             disp = a.get("cust_ref", key)
         if not key:
             continue

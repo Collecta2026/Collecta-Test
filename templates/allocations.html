@@ -6,7 +6,7 @@
 <div class="col-lg-5">
   <div class="card shadow-sm mb-3"><div class="card-body">
     <h6>Allocate a range to a controller</h6>
-    <form method="post"><input type="hidden" name="action" value="range">
+    <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="range">
       <div class="mb-2"><label class="form-label small">Controller (ledger owner)</label>
         <select class="form-select form-select-sm" name="owner_id" required>
           {% for u in users %}<option value="{{ u.id }}">{{ u.full_name or u.username }}</option>{% endfor %}</select></div>
@@ -24,7 +24,7 @@
   <div class="card shadow-sm"><div class="card-body">
     <h6>Default owner for NEW customers</h6>
     <p class="small text-muted">New customers created without an explicit owner are allocated here (per currency).</p>
-    <form method="post"><input type="hidden" name="action" value="default">
+    <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="default">
       {% for ccy in ['EGP','USD'] %}
       <div class="mb-2"><label class="form-label small">{{ ccy }} default owner</label>
         <select class="form-select form-select-sm" name="default_{{ ccy }}">

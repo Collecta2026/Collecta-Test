@@ -15,3 +15,5 @@ services:
         generateValue: true      # Render creates a strong secret automatically
       - key: DATABASE_URL
         sync: false              # you paste your Neon connection string here
+      - key: TZ
+        value: Africa/Cairo

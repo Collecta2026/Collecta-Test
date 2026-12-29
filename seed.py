@@ -5,7 +5,7 @@ Usage:
     python seed.py --admin USER PASS     # (re)create/reset an admin user only
 Environment:
     DATABASE_URL   Neon Postgres URL (falls back to local sqlite for testing)
-    ADMIN_USER / ADMIN_PASS   optional admin credentials (default admin / admin123)
+    ADMIN_USER / ADMIN_PASS   optional admin credentials (without a password the first-run screen asks for one)
 """
 import json
 import os
@@ -24,7 +24,9 @@ def parse_date(s):
 
 def ensure_admin(username=None, password=None):
     username = username or os.environ.get("ADMIN_USER", "admin")
-    password = password or os.environ.get("ADMIN_PASS", "admin123")
+    password = password or os.environ.get("ADMIN_PASS")
+    if not password:
+        sys.exit("Set ADMIN_PASS, or use: python seed.py --admin USER PASS")
     u = User.query.filter_by(username=username).first()
     if not u:
         u = User(username=username, full_name="Administrator", role="admin")
@@ -35,7 +37,14 @@ def ensure_admin(username=None, password=None):
     print(f"Admin user ready: {username}")
 
 
+def has_data():
+    return os.path.exists(os.path.join(HERE, "seed_data.json"))
+
+
 def load_base_data():
+    if not has_data():
+        print("No opening ledger file — starting empty.")
+        return
     data = json.load(open(os.path.join(HERE, "seed_data.json"), encoding="utf-8"))
     if Customer.query.first():
         print("Customers already present — skipping base-data load.")
@@ -75,8 +84,9 @@ def main():
             ensure_admin(sys.argv[2], sys.argv[3])
             return
         load_base_data()
-        ensure_admin()
-        print("Done. Log in and change the admin password.")
+        if os.environ.get("ADMIN_PASS"):
+            ensure_admin()
+        print("Done.")
 
 
 if __name__ == "__main__":

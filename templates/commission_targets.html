@@ -3,7 +3,7 @@
 <h4 style="color:#1f3864;">Collection Targets (per controller & bucket)</h4>
 <p class="text-muted small">Optional. Targets let the commission report show achievement per bucket. Set them per controller and currency.</p>
 <div class="card shadow-sm"><div class="card-body">
-<form method="post" class="row g-3">
+<form method="post" class="row g-3"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div class="col-md-4"><label class="form-label small">Controller</label>
     <input class="form-control" name="controller" list="ctrls" required>
     <datalist id="ctrls">{% for c in controllers %}<option value="{{c}}">{% endfor %}</datalist></div>

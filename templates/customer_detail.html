@@ -1,143 +1,117 @@
 {% extends "base.html" %}{% block title %}{{ cust.name }}{% endblock %}
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-2">
-  <h4 class="mb-0" style="color:#1f3864;"><span class="arabic">{{ cust.name }}</span>
-    <span class="text-muted fs-6">· {{ cust.cust_ref }} · A/C {{ cust.account_no or '—' }} · {{ cust.currency }}</span></h4>
-  <div>
-    <a class="btn btn-sm btn-outline-danger" href="{{ url_for('reminder_letter', cid=cust.id) }}">Reminder letter</a>
+{% set edit = can('customer_edit') %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+  <h4 class="mb-0" style="color:#1f3864;"><bdi>{{ cust.name }}</bdi>
+    <span class="text-muted fs-6">· {{ cust.cust_ref }}{% if cust.account_no %} · A/C {{ cust.account_no }}{% endif %}{% if cust.name_en %} · <bdi>{{ cust.name_en }}</bdi>{% endif %}</span></h4>
+  <div class="d-flex gap-1 flex-wrap noprint">
+    {% if can('collections') %}<a class="btn btn-sm btn-primary" style="background:#1f3864;border:0;" href="{{ url_for('collections', cust=cust.cust_ref) }}">+ Receipt</a>{% endif %}
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('statement', cid=cust.id) }}">Statement</a>
+    {% if can('reminders') %}<a class="btn btn-sm btn-outline-danger" href="{{ url_for('reminder_letter', cid=cust.id) }}">Reminder letter</a>{% endif %}
+    {% if edit %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('machine_new', cust=cust.cust_ref) }}">+ Machine deal</a>{% endif %}
+    {% if can('parts_sales') %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('parts_new', cust=cust.cust_ref) }}">+ Parts sale</a>{% endif %}
+    {% if can('reschedule') %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('reschedule_request', cid=cust.id) }}">Reschedule</a>{% endif %}
+    {% if can('fx_convert') %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('convert_request', cid=cust.id) }}">Convert USD→EGP</a>{% endif %}
   </div>
 </div>
-{% if over_limit %}<div class="alert alert-danger py-2">Over credit limit — outstanding {{ total|money(cust.currency) }} exceeds limit {{ limit|money(cust.currency) }}.</div>{% endif %}
+{% for l in limits if l.over %}<div class="alert alert-danger py-2">Over the {{ 'parts' if l.kind=='PARTS' else 'machine' }} credit limit: {{ l.used|money(cust.currency) }} is owed (both currencies, at the rate in Settings) against a limit of {{ l.limit|money(cust.currency) }}.</div>{% endfor %}
 {% if cust.legal_status == 'legal' %}
 <div class="alert alert-dark py-2 d-flex justify-content-between align-items-center">
-  <div>⚖ <b>In legal sub-ledger</b> — stage: {{ cust.legal_stage or '—' }} · provision {{ '%.0f'|format(cust.provision_pct or default_pct) }}% · referred {{ cust.legal_date or '—' }}{% if cust.legal_reason %} · {{ cust.legal_reason }}{% endif %}</div>
-  {% if current_user.is_admin %}<form method="post" action="{{ url_for('legal_return', cid=cust.id) }}"><input type="hidden" name="next" value="{{ url_for('customer_detail', cid=cust.id) }}"><button class="btn btn-sm btn-outline-light">Return to active</button></form>{% endif %}
+  <div>⚖ <b>In legal sub-ledger</b> — stage: {{ cust.legal_stage or '—' }} · provision {{ '%.0f'|format(cust.provision_pct if cust.provision_pct is not none else default_pct) }}% · referred {{ cust.legal_date or '—' }}{% if cust.legal_reason %} · {{ cust.legal_reason }}{% endif %}</div>
+  {% if can('legal_manage') %}<form method="post" action="{{ url_for('legal_return', cid=cust.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="next" value="{{ url_for('customer_detail', cid=cust.id) }}"><button class="btn btn-sm btn-outline-dark">Return to active</button></form>{% endif %}
+</div>{% endif %}
+{% if not clr.ok %}
+<div class="alert {{ 'alert-warning' if cust.clearance_override else 'alert-danger' }} py-2">
+  <b>Credit clearance: {{ 'OVERRIDDEN (sales/maintenance may proceed)' if cust.clearance_override else 'NO-GO for sales/maintenance' }}</b> — {{ clr.reasons|join('; ') }}.
+  {% if cust.clearance_override %}<div class="small">Override by {{ cust.clearance_override_by }} — {{ cust.clearance_override_reason }}</div>{% endif %}
+  {% if is_cfo %}<form method="post" action="{{ url_for('clearance_override', cid=cust.id) }}" class="mt-2 d-flex gap-2 flex-wrap align-items-center"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    {% if cust.clearance_override %}<input type="hidden" name="revoke" value="1"><button class="btn btn-sm btn-outline-dark">Revoke override</button>
+    {% else %}<input class="form-control form-control-sm" name="reason" placeholder="CFO override reason" style="max-width:320px;" required><button class="btn btn-sm btn-danger">CFO override — allow sales/maintenance</button>{% endif %}
+  </form>{% endif %}
+</div>{% endif %}
+
+<div class="row g-3 mb-3">
+{% for b in sums %}<div class="col-md-6"><div class="card shadow-sm h-100"><div class="card-body d-flex justify-content-between flex-wrap gap-3">
+  <div><div class="text-muted small">Outstanding {{ b.currency }}</div><div class="fs-5 fw-bold" style="color:#1f3864;">{{ b.total|money(b.currency) }}</div></div>
+  <div><div class="text-muted small">Overdue</div><div class="fs-5 fw-bold text-danger">{{ b.overdue|money }}</div></div>
+  <div><div class="text-muted small">On account</div><div class="fs-5 fw-bold text-info">{{ b.credit|money }}</div></div>
+  <div><div class="text-muted small">Balance</div><div class="fs-5 fw-bold">{{ b.balance|money }}</div></div></div></div></div>
+{% else %}<div class="col-12"><div class="alert alert-light border mb-0">Nothing is owed on this account.</div></div>{% endfor %}
 </div>
-{% elif current_user.is_admin %}
-<div class="card shadow-sm mb-3"><div class="card-body py-2">
-  <form method="post" action="{{ url_for('legal_transfer') }}" class="row g-2 align-items-end">
-    <input type="hidden" name="customer_id" value="{{ cust.id }}">
-    <input type="hidden" name="next" value="{{ url_for('customer_detail', cid=cust.id) }}">
-    <div class="col-auto"><label class="form-label small mb-0">⚖ Transfer to legal — stage</label>
-      <select class="form-select form-select-sm" name="stage">{% for s in legal_stages %}<option>{{ s }}</option>{% endfor %}</select></div>
-    <div class="col-auto"><label class="form-label small mb-0">Provision %</label>
-      <input class="form-control form-control-sm" name="provision_pct" value="{{ '%.0f'|format(default_pct) }}" style="width:90px"></div>
-    <div class="col"><label class="form-label small mb-0">Reason</label>
-      <input class="form-control form-control-sm" name="reason" placeholder="e.g. no response after final demand"></div>
-    <div class="col-auto"><button class="btn btn-sm btn-dark">Transfer to legal</button></div>
-  </form>
-</div></div>
-{% endif %}
 
 <div class="row g-3">
-<div class="col-lg-4"><div class="card shadow-sm"><div class="card-body">
-  <h6>Contact & credit</h6>
-  <form method="post">
-    <div class="mb-2"><label class="form-label small">Account No.</label><input class="form-control form-control-sm" name="account_no" value="{{ cust.account_no or '' }}"></div>
-    <div class="mb-2"><label class="form-label small">Contact person</label><input class="form-control form-control-sm" name="contact_person" value="{{ cust.contact_person or '' }}"></div>
-    <div class="mb-2"><label class="form-label small">Phone / Mobile</label><input class="form-control form-control-sm" name="phone" value="{{ cust.phone or '' }}" placeholder="+20…"></div>
-    <div class="mb-2"><label class="form-label small">Email</label><input class="form-control form-control-sm" type="email" name="email" value="{{ cust.email or '' }}"></div>
-    <div class="mb-2"><label class="form-label small">Address</label><textarea class="form-control form-control-sm" name="address" rows="2">{{ cust.address or '' }}</textarea></div>
-    <div class="mb-2"><label class="form-label small">Machine credit limit ({{ cust.currency }})</label><input class="form-control form-control-sm" name="credit_limit" value="{{ cust.credit_limit if cust.credit_limit is not none else '' }}"></div>
-    <div class="mb-2"><label class="form-label small">Parts credit limit ({{ cust.currency }})</label><input class="form-control form-control-sm" name="parts_credit_limit" value="{{ cust.parts_credit_limit if cust.parts_credit_limit is not none else '' }}"></div>
-    <div class="mb-2"><label class="form-label small">Ledger owner (controller)</label>
-      <select class="form-select form-select-sm" name="owner_id">
-        <option value="">— unallocated —</option>
-        {% for u in users %}<option value="{{ u.id }}" {{ 'selected' if cust.owner_id==u.id }}>{{ u.full_name or u.username }}</option>{% endfor %}</select></div>
-    <div class="mb-2"><label class="form-label small">Notes</label><textarea class="form-control form-control-sm" name="notes" rows="2">{{ cust.notes or '' }}</textarea></div>
-    <button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;">Save</button>
-  </form>
-</div></div></div>
-<div class="col-lg-8">
-  <div class="card shadow-sm mb-3"><div class="card-body">
-    <div class="d-flex justify-content-between align-items-center mb-2">
-      <h6 class="mb-0" style="color:#1f3864;">Total Outstanding (combined) — {{ cust.currency }}</h6>
-      <div class="d-flex gap-1 flex-wrap">
-        {% if can('reschedule') %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('reschedule_request', cid=cust.id) }}">Reschedule</a>{% endif %}
-        {% if can('fx_convert') %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('convert_request', cid=cust.id) }}">Convert USD→EGP</a>{% endif %}
-        {% if can('customer_edit') %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('machine_new') }}">+ Machine Deal</a>{% endif %}
-        <a class="btn btn-sm btn-outline-primary" href="{{ url_for('parts_new') }}">+ New Parts Sale</a>
-      </div>
-    </div>
-    <div class="row text-center">
-      <div class="col"><div class="text-muted small">Machine</div><div class="fs-6 fw-bold">{{ machine.total|money(cust.currency) }}</div></div>
-      <div class="col"><div class="text-muted small">Parts &amp; Accessories</div><div class="fs-6 fw-bold">{{ parts.total|money(cust.currency) }}</div></div>
-      <div class="col" style="border-left:2px solid #1f3864;"><div class="text-muted small">Combined total</div><div class="fs-5 fw-bold" style="color:#1f3864;">{{ combined.total|money(cust.currency) }}</div></div>
-      <div class="col"><div class="text-muted small">Combined overdue</div><div class="fs-6 fw-bold text-danger">{{ combined.overdue|money(cust.currency) }}</div></div>
-    </div>
-  </div></div>
-
-  {% if not clr.ok %}
-  <div class="alert {{ 'alert-warning' if cust.clearance_override else 'alert-danger' }} py-2 mb-3">
-    <b>Credit clearance: {{ 'OVERRIDDEN (sales/maintenance may proceed)' if cust.clearance_override else 'NO-GO for sales/maintenance' }}</b>
-    — {{ clr.reasons|join('; ') }}.
-    {% if cust.clearance_override %}<div class="small">Override by {{ cust.clearance_override_by }} — {{ cust.clearance_override_reason }}</div>{% endif %}
-    {% if is_cfo %}
-      <form method="post" action="{{ url_for('clearance_override', cid=cust.id) }}" class="mt-2 d-flex gap-2 flex-wrap align-items-center">
-        {% if cust.clearance_override %}
-          <input type="hidden" name="revoke" value="1"><button class="btn btn-sm btn-outline-dark">Revoke override</button>
-        {% else %}
-          <input class="form-control form-control-sm" name="reason" placeholder="CFO override reason" style="max-width:320px;" required>
-          <button class="btn btn-sm btn-danger">CFO override — allow sales/maintenance</button>
-        {% endif %}
-      </form>
-    {% endif %}
-  </div>
-  {% endif %}
-
-  {% if credits %}
-  <div class="alert alert-info py-2 mb-3"><b>Unallocated credit on account:</b>
-    {% for cr in credits %}<span class="badge bg-info text-dark ms-1">{{ cr.account_type.title() }} · {{ cr.balance|money(cr.currency) }}</span>{% endfor %}
-    <span class="small text-muted ms-2">Applied automatically on the next receipt if you tick “apply credit”.</span>
-  </div>
-  {% endif %}
-
-  {# ---------------- Machine sub-account ---------------- #}
+<div class="col-lg-8 order-lg-2">
   <div class="card shadow-sm mb-3"><div class="card-body table-responsive">
-    <div class="d-flex justify-content-between align-items-center">
-      <h6 class="mb-0">🏭 Machine account</h6>
-      <div class="small text-muted">Outstanding <b>{{ machine.total|money(cust.currency) }}</b> · Overdue <b class="text-danger">{{ machine.overdue|money(cust.currency) }}</b>
-        · Limit {{ limit|money(cust.currency) if limit is not none else '—' }}{% if over_limit %} <span class="badge bg-danger">over limit</span>{% endif %}</div>
-    </div>
-    <table class="table table-sm mt-2"><thead><tr><th>ID</th><th>Due</th><th class="money">Original</th>
-      <th class="money">Received</th><th class="money">Net</th><th>Bucket</th><th>Status</th><th>Security</th></tr></thead><tbody>
-    {% for r in machine.rows %}<tr class="{{ 'bucket-old' if r.bucket in ['181-365 Days','365+ Days'] else ('bucket-mid' if r.bucket=='91-180 Days' else '') }}">
-      <td>{{ r.inst_id }}</td><td>{{ r.due_date or '—' }}</td><td class="money">{{ r.original|money }}</td>
-      <td class="money text-success">{{ r.received|money }}</td><td class="money fw-bold">{{ r.net|money }}</td>
-      <td>{{ r.bucket }}</td><td>{{ r.status }}</td><td>{{ r.security }}</td></tr>
-    {% else %}<tr><td colspan="8" class="text-center text-muted py-2">No machine instalments.</td></tr>{% endfor %}
-    </tbody></table>
+    <div class="d-flex justify-content-between"><h6>Accounts</h6>{% if edit %}<a class="small" href="{{ url_for('machine_edit', cid=cust.id) }}">+ Add a machine account</a>{% endif %}</div>
+    <table class="table table-sm mb-0"><thead><tr><th>Account</th><th>Machine</th><th>Serial no.</th><th>Contract</th><th class="money">Received</th><th class="money">Outstanding</th><th class="money">Overdue</th><th></th></tr></thead><tbody>
+    {% for a in machines %}{% set m = a.machine %}<tr><td><a href="#" onclick="show('{{ m.code if m else a.account_type ~ a.currency }}');return false">{{ m.code if m else ('Parts & accessories' if a.account_type=='PARTS' else 'Not linked to a machine') }}</a></td>
+      <td>{{ (m.machine_model or '—') if m else '' }}</td><td>{{ (m.serial_no or '—') if m else '' }}</td><td>{{ (m.contract_ref or '—') if m else '' }}</td>
+      <td class="money text-success">{{ a.paid|money(a.currency) }}</td><td class="money fw-bold">{{ a.total|money(a.currency) }}</td><td class="money text-danger">{{ a.overdue|money(a.currency) }}</td>
+      <td>{% if m and edit %}<a class="small" href="{{ url_for('machine_edit', cid=cust.id, mid=m.id) }}">Edit</a>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="8" class="text-center text-muted py-2">No accounts yet. Book a machine deal or a parts sale.</td></tr>{% endfor %}</tbody></table>
   </div></div>
 
-  {# ---------------- Parts & Accessories sub-account ---------------- #}
-  <div class="card shadow-sm"><div class="card-body table-responsive">
-    <div class="d-flex justify-content-between align-items-center">
-      <h6 class="mb-0">🔧 Parts &amp; Accessories account</h6>
-      <div class="small text-muted">Outstanding <b>{{ parts.total|money(cust.currency) }}</b> · Overdue <b class="text-danger">{{ parts.overdue|money(cust.currency) }}</b>
-        · Limit {{ parts_limit|money(cust.currency) if parts_limit is not none else '—' }}{% if parts_over %} <span class="badge bg-danger">over limit</span>{% endif %}</div>
-    </div>
-    <table class="table table-sm mt-2"><thead><tr><th>Invoice ID</th><th>Due</th><th class="money">Amount</th>
-      <th class="money">Received</th><th class="money">Net</th><th>Bucket</th><th>Status</th><th>Ref</th></tr></thead><tbody>
-    {% for r in parts.rows %}<tr class="{{ 'bucket-old' if r.bucket in ['181-365 Days','365+ Days'] else ('bucket-mid' if r.bucket=='91-180 Days' else '') }}">
-      <td>{{ r.inst_id }}</td><td>{{ r.due_date or '—' }}</td><td class="money">{{ r.original|money }}</td>
-      <td class="money text-success">{{ r.received|money }}</td><td class="money fw-bold">{{ r.net|money }}</td>
-      <td>{{ r.bucket }}</td><td>{{ r.status }}</td><td>{{ r.reference or '' }}</td></tr>
-    {% else %}<tr><td colspan="8" class="text-center text-muted py-2">No spare-parts / accessories credit. <a href="{{ url_for('parts_new') }}">Add a parts sale</a>.</td></tr>{% endfor %}
-    </tbody></table>
+  <div class="card shadow-sm mb-3"><div class="card-body table-responsive">
+    <div class="d-flex justify-content-between"><h6>Instalments and invoices <a id="all" href="#" class="small fw-normal d-none" onclick="show('');return false">show all accounts</a></h6>
+      <div class="form-check"><input class="form-check-input" type="checkbox" id="paid" onchange="show(cur)"><label class="form-check-label small" for="paid">Show paid and closed</label></div></div>
+    <table class="table table-sm mb-0"><thead><tr><th>ID</th><th>Account</th><th>Due</th><th class="money">Original</th><th class="money">Received</th><th class="money">Net</th><th>Ageing</th><th>Security</th><th>Reference</th></tr></thead><tbody id="inst">
+    {% for r in rows %}<tr data-a="{{ r.machine_code or (r.account_type ~ r.currency) }}" data-open="{{ 1 if r.net else 0 }}" class="{{ 'd-none' if not r.net else ('bucket-old' if r.bucket in ['181-365 Days','365+ Days'] else ('bucket-mid' if r.bucket=='91-180 Days' else '')) }}">
+      <td>{{ r.inst_id }}</td><td class="small">{{ r.machine_code or ('Parts' if r.account_type=='PARTS' else '—') }}</td><td>{{ r.due_date or '—' }}</td><td class="money">{{ r.original|money(r.currency) }}</td>
+      <td class="money text-success">{{ r.received|money }}</td><td class="money fw-bold">{{ r.net|money }}</td><td>{{ r.bucket if r.net else r.status|title }}</td><td>{{ r.security or '' }}</td><td class="small">{{ r.trib_invoice or r.reference or '' }}</td></tr>
+    {% else %}<tr><td colspan="9" class="text-center text-muted py-2">No instalments yet.</td></tr>{% endfor %}</tbody></table>
   </div></div>
-  <div class="card shadow-sm mt-3"><div class="card-body">
+
+  <div class="card shadow-sm mb-3"><div class="card-body table-responsive"><h6>Receipts</h6>
+    <table class="table table-sm mb-0"><thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th>Reference</th><th class="money">Amount</th><th class="money">On account</th><th></th></tr></thead><tbody>
+    {% for r in pays[:40] %}<tr class="{{ 'text-muted' if not r.live }}"><td><a href="{{ url_for('receipt_view', rid=r.id) }}">{{ r.number }}</a></td><td>{{ r.received_on }}</td><td>{{ 'Paid before loading' if r.origin=='opening' else r.method }}</td><td>{{ r.cheque_number or r.txn_ref or '' }}</td>
+      <td class="money {{ 'text-decoration-line-through' if not r.live }}">{{ r.amount|money(r.currency) }}</td><td class="money">{{ on_account[r.id]|money if r.live and on_account.get(r.id) else '' }}</td>
+      <td>{% if not r.live %}<span class="badge bg-secondary">Reversed</span>{% elif r.trib_status %}<span class="small text-muted">{{ trib_labels.get(r.trib_status) }}</span>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="7" class="text-center text-muted py-2">No receipts yet.</td></tr>{% endfor %}</tbody></table>
+    {% if pays|length>40 %}<div class="small"><a href="{{ url_for('receipts_list', **{'q':cust.cust_ref,'from':'2000-01-01'}) }}">All {{ pays|length }} receipts</a></div>{% endif %}
+  </div></div>
+
+  <div class="card shadow-sm"><div class="card-body">
     <h6>Contact history &amp; comments</h6>
-    <form method="post" action="{{ url_for('customer_note', cid=cust.id) }}" class="d-flex gap-2 mb-3">
+    <form method="post" action="{{ url_for('customer_note', cid=cust.id) }}" class="d-flex gap-2 mb-3"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <input class="form-control form-control-sm" name="text" placeholder="Add a comment / note from a call…" required>
-      <button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;white-space:nowrap;">Add note</button>
-    </form>
-    {% for n in notes %}
-      <div class="border-start ps-2 mb-2" style="border-width:3px !important;border-color:{{ '#c00000' if n.kind=='outcome' else '#4472c4' }} !important;">
-        <div class="small">{{ n.text }}</div>
-        <div class="text-muted" style="font-size:.72rem;">{{ n.author or 'system' }} · {{ n.created_at.strftime('%d-%b-%Y %H:%M') }}{% if n.kind!='note' %} · {{ n.kind }}{% endif %}</div>
-      </div>
+      <button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;white-space:nowrap;">Add note</button></form>
+    {% for n in notes %}<div class="border-start ps-2 mb-2" style="border-width:3px !important;border-color:{{ '#c00000' if n.kind=='outcome' else '#4472c4' }} !important;">
+        <div class="small"><bdi>{{ n.text }}</bdi></div>
+        <div class="text-muted" style="font-size:.72rem;">{{ n.author or 'system' }} · {{ n.created_at.strftime('%d-%b-%Y %H:%M') }}{% if n.kind!='note' %} · {{ n.kind }}{% endif %}</div></div>
     {% else %}<div class="text-muted small">No contact notes yet.</div>{% endfor %}
   </div></div>
 </div>
-</div>
+
+<div class="col-lg-4 order-lg-1">
+  <div class="card shadow-sm mb-3"><div class="card-body"><h6>Contact &amp; credit</h6>
+  <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><fieldset {{ 'disabled' if not edit }}>
+    {% macro inp(name, label, val, type='text', extra='') %}<div class="mb-2"><label class="form-label small">{{ label }}</label><input class="form-control form-control-sm" type="{{ type }}" name="{{ name }}" value="{{ val if val is not none else '' }}" {{ extra|safe }}></div>{% endmacro %}
+    {{ inp('name','Customer name',cust.name,extra='required maxlength="200"') }}
+    {{ inp('name_en','Name in the other language',cust.name_en,extra='maxlength="200"') }}
+    {{ inp('tax_id','Tax number',cust.tax_id,extra='maxlength="30"') }}
+    {{ inp('account_no','Account No.',cust.account_no,extra='maxlength="40"') }}
+    {{ inp('contact_person','Contact person',cust.contact_person) }}
+    {{ inp('phone','Phone / Mobile',cust.phone,extra='maxlength="40" placeholder="+20…"') }}
+    {{ inp('email','Email',cust.email,'email') }}
+    <div class="mb-2"><label class="form-label small">Address</label><textarea class="form-control form-control-sm" name="address" rows="2">{{ cust.address or '' }}</textarea></div>
+    {% set ro = '' if can('credit_limits') else 'readonly' %}
+    {{ inp('credit_limit','Machine credit limit (' ~ cust.currency ~ ')',cust.credit_limit,extra=ro) }}
+    {{ inp('parts_credit_limit','Parts credit limit (' ~ cust.currency ~ ')',cust.parts_credit_limit,extra=ro) }}
+    <div class="mb-2"><label class="form-label small">Ledger owner (controller)</label><select class="form-select form-select-sm" name="owner_id"><option value="">— unallocated —</option>
+        {% for u in users %}<option value="{{ u.id }}" {{ 'selected' if cust.owner_id==u.id }}>{{ u.full_name or u.username }}</option>{% endfor %}</select></div>
+    <div class="mb-2"><label class="form-label small">Notes</label><textarea class="form-control form-control-sm" name="notes" rows="2">{{ cust.notes or '' }}</textarea></div>
+    {% if edit %}<button class="btn btn-sm btn-primary" style="background:#1f3864;border:0;">Save</button>{% endif %}</fieldset></form>
+  </div></div>
+  {% if can('legal_manage') and cust.legal_status != 'legal' %}<div class="card shadow-sm"><div class="card-body"><h6>Transfer to legal</h6>
+  <form method="post" action="{{ url_for('legal_transfer') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="customer_id" value="{{ cust.id }}"><input type="hidden" name="next" value="{{ url_for('customer_detail', cid=cust.id) }}">
+    <div class="row g-2"><div class="col-8"><label class="form-label small mb-0">Stage</label><select class="form-select form-select-sm" name="stage">{% for s in legal_stages %}<option>{{ s }}</option>{% endfor %}</select></div>
+    <div class="col-4"><label class="form-label small mb-0">Provision %</label><input class="form-control form-control-sm" name="provision_pct" value="{{ '%.0f'|format(default_pct) }}"></div>
+    <div class="col-12"><label class="form-label small mb-0">Reason</label><input class="form-control form-control-sm" name="reason" placeholder="e.g. no response after final demand"></div>
+    <div class="col-12"><button class="btn btn-sm btn-dark">Transfer to legal</button></div></div></form></div></div>{% endif %}
+</div></div>
+<script>
+var cur='';
+function show(a){cur=a;var p=document.getElementById('paid').checked;document.getElementById('all').classList.toggle('d-none',!a);
+  document.querySelectorAll('#inst tr[data-a]').forEach(function(t){t.classList.toggle('d-none',(a&&t.dataset.a!==a)||(!p&&t.dataset.open==='0'));});}
+</script>
 {% endblock %}

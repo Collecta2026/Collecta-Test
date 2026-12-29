@@ -19,7 +19,7 @@ def _open():
 if __name__ == "__main__":
     local = HOST in ("127.0.0.1", "localhost")
     print("=" * 56)
-    print("  Scientific Gate - Credit Control System")
+    print("  Collecta - Credit Control")
     if local:
         print(f"  Open your browser at:  {URL}")
         print("  (First run: complete the quick setup screen.)")

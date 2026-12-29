@@ -4,12 +4,12 @@
 <p class="text-muted small">Short-term credit (net 30 / 60), booked to the customer's <b>Parts &amp; Accessories</b> account —
   kept entirely separate from their machine instalments. No guarantee required. Single payment by the due date.</p>
 <div class="card shadow-sm"><div class="card-body">
-<form method="post" class="row g-3">
+<form method="post" class="row g-3"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div class="col-md-6">
     <label class="form-label small">Customer</label>
-    <select class="form-select form-select-sm" name="cust_ref" required>
+    <select class="form-select form-select-sm pick" name="cust_ref" id="cust" required>
       <option value="">— choose customer —</option>
-      {% for c in customers %}<option value="{{ c.cust_ref }}">{{ c.cust_ref }} · {{ c.name }} ({{ c.currency }})</option>{% endfor %}
+      {% for c in customers %}<option value="{{ c.cust_ref }}" {{ 'selected' if c.cust_ref==request.args.get('cust') }}>{{ c.label }} ({{ c.currency }})</option>{% endfor %}
     </select>
   </div>
   <div class="col-md-3">

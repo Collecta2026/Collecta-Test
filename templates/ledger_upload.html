@@ -1,0 +1,32 @@
+{% extends "base.html" %}{% block title %}Replace the entire ledger{% endblock %}
+{% block content %}
+<h4 style="color:#1f3864;">Replace the entire ledger</h4>
+<p class="text-muted small">Load every customer, machine and instalment, old and new, with what has been paid so far, from one Excel file. Nothing changes until you have seen the totals and confirmed. The present ledger is kept and can be put back.</p>
+{% if blocked %}<div class="alert alert-warning py-2">{{ blocked }}</div>{% endif %}
+
+{% if stage=='home' %}
+<div class="row g-3"><div class="col-lg-7"><div class="card shadow-sm h-100"><div class="card-body">
+  <ol class="mb-3"><li class="mb-2">Start from a file:<br><a class="btn btn-sm btn-outline-secondary mt-1" href="{{ url_for('ledger_export') }}">Download the present ledger</a> <a class="btn btn-sm btn-outline-secondary mt-1" href="{{ url_for('ledger_template') }}">Download an empty template</a></li>
+  <li class="mb-2">Fill or correct the four sheets: Customers, Machines, Instalments, On account. The Instructions sheet in the template explains each column.</li><li>Upload it to be checked:</li></ol>
+  <form method="post" enctype="multipart/form-data" class="d-flex gap-2"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input class="form-control form-control-sm" type="file" name="file" accept=".xlsx" required><button class="btn btn-sm btn-primary text-nowrap" style="background:#1f3864;border:0;">Check the file</button></form>
+</div></div></div>
+<div class="col-lg-5"><div class="card shadow-sm h-100"><div class="card-body"><h6>Ledger now</h6><table class="table table-sm"><thead><tr><th></th><th class="money">Instalments</th><th class="money">Outstanding</th><th class="money">Overdue</th><th class="money">On account</th></tr></thead><tbody>{% for c in CURRENCIES %}<tr><td>{{ c }}</td><td class="money">{{ now[c].count }}</td><td class="money fw-bold">{{ now[c].owed|money }}</td><td class="money">{{ now[c].overdue|money }}</td><td class="money">{{ now[c].credit|money }}</td></tr>{% endfor %}</tbody></table></div></div></div></div>
+{% if backups %}<div class="card shadow-sm mt-3"><div class="card-body table-responsive"><h6>Earlier ledgers</h6><table class="table table-sm align-middle"><tbody>{% for b in backups %}<tr><td>{{ b.filename }}</td><td class="small text-muted">{{ b.note }} · {{ b.created_by }}</td><td><form method="post" action="{{ url_for('ledger_undo', fid=b.id) }}" class="d-flex gap-2 justify-content-end"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input class="form-control form-control-sm" name="word" style="max-width:190px" placeholder="Type RESTORE" required autocomplete="off"><button class="btn btn-sm btn-outline-danger text-nowrap">Put it back</button></form></td></tr>{% endfor %}</tbody></table></div></div>{% endif %}
+
+{% else %}
+<div class="d-flex justify-content-between align-items-center mb-2"><div>Checked <b>{{ filename }}</b>. Nothing has been changed.</div><a class="btn btn-sm btn-outline-secondary" href="{{ url_for('ledger_upload') }}">Upload another file</a></div>
+{% if errors %}<div class="card shadow-sm mb-3 border-danger"><div class="card-body table-responsive"><h6 class="text-danger">{{ errors|length }} row(s) to correct in the file</h6><table class="table table-sm"><thead><tr><th>Sheet</th><th>Row</th><th>Key</th><th>What is wrong</th></tr></thead><tbody>{% for e in errors[:300] %}<tr><td>{{ e.sheet }}</td><td>{{ e.row }}</td><td>{{ e.key }}</td><td>{{ e.reason }}</td></tr>{% endfor %}</tbody></table>{% if errors|length>300 %}<div class="small text-muted">The first 300 are shown.</div>{% endif %}</div></div>{% endif %}
+{% if warnings %}<div class="alert alert-warning py-2"><b>Please check</b><ul class="mb-0 small">{% for w in warnings[:60] %}<li><bdi>{{ w }}</bdi></li>{% endfor %}</ul></div>{% endif %}
+{% if not errors %}
+<div class="card shadow-sm mb-3"><div class="card-body table-responsive"><h6>{{ clean.customers|length }} customers · {{ clean.machines|length }} machines · {{ clean.instalments|length }} instalments</h6>
+<table class="table table-sm"><thead><tr><th>Currency</th><th></th><th class="money">Instalments</th><th class="money">Original</th><th class="money">Paid</th><th class="money">Outstanding</th><th class="money">Overdue</th><th class="money">On account</th></tr></thead><tbody>
+{% for c in CURRENCIES %}{% set t=totals[c] %}{% set n=now[c] %}
+<tr class="text-muted"><td>{{ c }}</td><td>Now</td><td class="money">{{ n.count }}</td><td></td><td></td><td class="money">{{ n.owed|money }}</td><td class="money">{{ n.overdue|money }}</td><td class="money">{{ n.credit|money }}</td></tr>
+<tr class="fw-bold"><td></td><td>From the file</td><td class="money">{{ t.count }}</td><td class="money">{{ t.original|money }}</td><td class="money">{{ t.paid|money }}</td><td class="money">{{ t.owed|money }}</td><td class="money">{{ t.overdue|money }}</td><td class="money">{{ t.credit|money }}</td></tr>{% endfor %}</tbody></table>
+<div class="small text-muted">Compare the bold lines with your own control totals before you confirm.</div></div></div>
+<form method="post" action="{{ url_for('ledger_confirm', fid=upload.id) }}" class="card shadow-sm" onsubmit="this.querySelector('#go').disabled=true"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><div class="card-body">
+{% if missing %}<div class="mb-3"><b>{{ missing|length }} customer(s) are in Collecta but not in the file:</b> <span class="small"><bdi>{% for c in missing[:15] %}{{ c.cust_ref }} {{ c.name }}{{ ', ' if not loop.last }}{% endfor %}{{ ' …' if missing|length>15 }}</bdi></span>
+<div class="form-check mt-1"><input class="form-check-input" type="checkbox" name="remove" value="1" id="rm"><label class="form-check-label small" for="rm">Remove them, with their notes and call history. Left unticked, they stay with a zero balance.</label></div></div>{% endif %}
+<div class="d-flex gap-2 align-items-center flex-wrap"><input class="form-control form-control-sm" name="word" style="max-width:220px" placeholder="Type REPLACE to confirm" required autocomplete="off"><button id="go" class="btn btn-sm btn-danger" {{ 'disabled' if blocked }}>Replace the ledger</button><span class="small text-muted">Contact details, credit limits and call history stay with each customer.</span></div></div></form>
+{% endif %}{% endif %}
+{% endblock %}

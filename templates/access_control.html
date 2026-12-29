@@ -4,7 +4,7 @@
 <p class="text-muted small">Tick which role may use each function. Menus show every item to everyone;
   functions a user isn't entitled to appear <b>dimmed</b>. The <b>Administrator</b> always has full access
   (it can't be locked out) — this is your override "back door". Changes are recorded in the audit log.</p>
-<form method="post">
+<form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
 <div class="row g-3 mb-3">
   <div class="col-lg-4"><div class="card shadow-sm h-100"><div class="card-body">
     <h6>Subscription plan</h6>

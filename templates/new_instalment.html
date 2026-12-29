@@ -2,7 +2,7 @@
 {% block content %}
 <h4 style="color:#1f3864;">Add New Instalment / New Customer</h4>
 <div class="card shadow-sm"><div class="card-body">
-<form method="post" class="row g-3">
+<form method="post" class="row g-3"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div class="col-md-3"><label class="form-label small">Instalment ID *</label>
     <input class="form-control" name="inst_id" required placeholder="e.g. EGP012-07"></div>
   <div class="col-md-3"><label class="form-label small">Cust Ref *</label>
@@ -12,8 +12,12 @@
     <input class="form-control" name="account_no"></div>
   <div class="col-md-3"><label class="form-label small">Customer name (new customer only)</label>
     <input class="form-control" name="customer"></div>
-  <div class="col-md-2"><label class="form-label small">Currency (new only)</label>
-    <select class="form-select" name="currency"><option value="EGP">EGP</option><option value="USD">USD</option></select></div>
+  <div class="col-md-2"><label class="form-label small">Currency</label>
+    <select class="form-select" name="currency"><option value="">Customer's main currency</option><option value="EGP">EGP</option><option value="USD">USD</option></select></div>
+  <div class="col-md-2"><label class="form-label small">Account</label>
+    <select class="form-select" name="account_type"><option value="MACHINE">Machine</option><option value="PARTS">Parts &amp; Accessories</option></select></div>
+  <div class="col-md-5"><label class="form-label small">Machine account</label>
+    <select class="form-select" name="machine_id"><option value="">Not linked to a machine</option>{% for m in machines %}<option value="{{ m.id }}">{{ m.label }} · {{ m.customer.name }} ({{ m.currency }})</option>{% endfor %}</select></div>
   <div class="col-md-3"><label class="form-label small">Ledger owner (new customer)</label>
     <select class="form-select" name="owner_id"><option value="">— default —</option>
       {% for u in users %}<option value="{{ u.id }}">{{ u.full_name or u.username }}</option>{% endfor %}</select></div>

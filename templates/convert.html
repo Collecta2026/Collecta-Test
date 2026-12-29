@@ -42,13 +42,13 @@
   <div class="col-md-3"><button class="btn btn-sm btn-outline-primary">Preview FX impact</button></div>
 </div></form>
 
-<form method="post">
+<form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
 <div class="card shadow-sm mb-3"><div class="card-body table-responsive">
-  <h6>Open USD instalments</h6>
-  <table class="table table-sm"><thead><tr><th></th><th>ID</th><th>Type</th><th>Due</th><th class="money">Net USD</th><th>Original rate</th></tr></thead><tbody>
+  <h6>Open USD instalments</h6><div class="text-muted small">Choose instalments of one machine account at a time.</div>
+  <table class="table table-sm"><thead><tr><th></th><th>ID</th><th>Account</th><th>Due</th><th class="money">Net USD</th><th>Original rate</th></tr></thead><tbody>
   {% for r in rows %}<tr>
     <td><input type="checkbox" name="inst_ids" value="{{ r.id }}" checked></td>
-    <td>{{ r.inst_id }}</td><td>{{ 'Machine' if r.account_type=='MACHINE' else 'Parts' }}</td>
+    <td>{{ r.inst_id }}</td><td>{{ r.machine_code or ('Machine' if r.account_type=='MACHINE' else 'Parts') }}</td>
     <td>{{ r.due_date or '—' }}</td><td class="money fw-bold">{{ r.net|money('USD') }}</td>
     <td>{% if r.orig_fx_rate %}{{ '%g'|format(r.orig_fx_rate) }}{% else %}<span class="text-warning">not stored</span>{% endif %}</td></tr>{% endfor %}
   </tbody></table>
@@ -69,8 +69,7 @@
       <input class="form-control form-control-sm" name="count" value="6"></div>
     <div class="col-md-3"><label class="form-label small">First new due date</label>
       <input type="date" class="form-control form-control-sm" name="first_due"></div>
-    <div class="col-md-3"><label class="form-label small">Frequency (days)</label>
-      <input class="form-control form-control-sm" name="freq_days" value="30"></div>
+    <div class="col-md-3"><label class="form-label small">Every</label><select class="form-select form-select-sm" name="freq_days">{% for d,l in [(30,'month'),(60,'2 months'),(90,'3 months'),(120,'4 months'),(180,'6 months'),(360,'year')] %}<option value="{{ d }}">{{ l }}</option>{% endfor %}</select></div>
   </div>
   <div class="col-12"><label class="form-label small">Reason / note for the approver</label>
     <input class="form-control form-control-sm" name="reason" placeholder="Context for the CFO/MD"></div>

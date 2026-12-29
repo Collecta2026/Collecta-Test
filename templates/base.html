@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-  <title>{% block title %}Credit Control{% endblock %} · Scientific Gate</title>
+  <title>{% block title %}Credit Control{% endblock %} · {{ org_name or product_name }}</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <style>
     body { background:#f5f6f8; }
@@ -70,6 +70,7 @@
           <a class="nav-link dropdown-toggle" data-bs-toggle="dropdown" href="#">Ledger</a>
           <ul class="dropdown-menu">
             {{ mi('ledger', url_for('ledger'), 'Instalments (Debtors Ledger)') }}
+            {{ mi('customers', url_for('machines_list'), 'Machine Accounts') }}
             {{ mi('legal', url_for('legal_ledger'), '⚖ Legal Sub-ledger') }}
             <li><hr class="dropdown-divider"></li>
             <li><h6 class="dropdown-header">New business</h6></li>
@@ -96,9 +97,12 @@
         <li class="nav-item dropdown">
           <a class="nav-link dropdown-toggle" data-bs-toggle="dropdown" href="#">Collections</a>
           <ul class="dropdown-menu">
-            {{ mi('collections', url_for('collections'), 'Record Collection') }}
+            {{ mi('collections', url_for('collections'), '+ Record a Receipt') }}
+            {{ mi('ledger', url_for('receipts_list'), 'Receipts') }}
             {{ mi('reminders', url_for('reminders'), 'Reminder Letters') }}
             {{ mi('calls', url_for('calls'), 'Call Scheduler') }}
+            <li><hr class="dropdown-divider"></li>
+            {{ mi('collections', url_for('trib_home'), 'TriB link') }}
           </ul>
         </li>
 
@@ -116,11 +120,12 @@
             {{ mi('reports', url_for('commission_report'), 'Commission by Controller') }}
             {{ mi('reports', url_for('performance_report'), 'Controller Performance') }}
             {{ mi('reports', url_for('controller_scorecard'), 'Controller Scorecard (activity)') }}
-            {{ mi('reports', url_for('commission_targets'), 'Collection Targets') }}
+            {{ mi('allocation', url_for('commission_targets'), 'Collection Targets') }}
             <li><hr class="dropdown-divider"></li>
             <li><h6 class="dropdown-header">Currency &amp; data</h6></li>
             {{ mi('reports', url_for('conversions_report'), 'Currency Conversions (USD→EGP)') }}
             {{ mi('bulk_import', url_for('import_home'), '⬆ Bulk Import (Excel)') }}
+            {{ mi('ledger_replace', url_for('ledger_upload'), '⬆ Replace the Entire Ledger') }}
           </ul>
         </li>
 
@@ -131,11 +136,12 @@
             {{ mi('access_control', url_for('access_control'), '🔐 Access Control') }}
             {{ mi('allocation', url_for('allocations'), 'Ledger Allocation') }}
             {{ mi('audit_log', url_for('audit_log_view'), 'Audit Log') }}
-            {{ mi('settings', url_for('settings'), 'Settings (FX · Email · Branding · DB)') }}
+            {{ mi('settings', url_for('settings'), 'Settings') }}
           </ul>
 
         </li>
 
+        {% if trib_problems %}<li class="nav-item"><a class="nav-link" href="{{ url_for('trib_home') }}">TriB <span class="badge bg-warning text-dark">{{ trib_problems }}</span></a></li>{% endif %}
         {% if can('approvals') %}<li class="nav-item"><a class="nav-link" href="{{ url_for('approvals_queue') }}">Approvals{% if pending_approvals %} <span class="badge bg-warning text-dark">{{ pending_approvals }}</span>{% endif %}</a></li>
         {% else %}<li class="nav-item"><span class="nav-link dimmed" title="{{ dim_reason('approvals') }}">Approvals</span></li>{% endif %}
       </ul>
@@ -171,5 +177,27 @@
   <footer class="app-footer text-center text-muted small py-3 mt-4 noprint" style="border-top:1px solid #eee;">
     {{ product_name }} v{{ app_version }} · Credit Control &amp; Collections{% if org_name %} · {{ org_name }}{% endif %}
   </footer>
+<script>
+/* Customer lists: a drop-down you can type in. The real list stays behind it, so forms work as before. */
+document.querySelectorAll('select.pick').forEach(function(s){
+  var w=document.createElement('div'),i=document.createElement('input'),m=document.createElement('div'),at=-1,typed=false;
+  w.className='position-relative';i.className=s.className.replace('pick','');i.setAttribute('role','combobox');i.setAttribute('autocomplete','off');i.placeholder=s.options[0].text;i.id=s.id+'_t';
+  m.className='list-group position-absolute w-100 shadow d-none';m.style.cssText='z-index:1050;max-height:300px;overflow:auto;top:100%';
+  s.parentNode.insertBefore(w,s);w.append(i,m,s);s.style.cssText='position:absolute;opacity:0;pointer-events:none;height:1px;width:1px;bottom:0;left:40px';s.tabIndex=-1;
+  var norm=function(t){return t.toLowerCase().replace(/[\u064B-\u0652\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه');};
+  function set(){i.value=s.value?s.selectedOptions[0].text:'';}
+  function open(q){var ws=norm(q||'').split(/\s+/).filter(Boolean);m.replaceChildren();at=-1;
+    Array.from(s.options).slice(1).filter(function(o){var t=norm(o.text);return ws.every(function(x){return t.includes(x);});}).slice(0,200).forEach(function(o){
+      var b=document.createElement('button');b.type='button';b.tabIndex=-1;b.className='list-group-item list-group-item-action py-1 small';b.dir='auto';b.textContent=o.text;
+      b.onmousedown=function(e){e.preventDefault();s.value=o.value;set();close();s.dispatchEvent(new Event('change'));};m.append(b);});
+    if(!m.children.length){var n=document.createElement('div');n.className='list-group-item py-1 small text-muted';n.textContent='Nothing found';m.append(n);}
+    m.classList.remove('d-none');}
+  function close(){m.classList.add('d-none');}
+  i.onfocus=function(){typed=false;i.select();open('');};i.oninput=function(){typed=true;open(i.value);};i.onblur=function(){close();set();};
+  i.onkeydown=function(e){var b=m.querySelectorAll('button');if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(m.classList.contains('d-none'))open('');at=Math.max(0,Math.min(b.length-1,at+(e.key==='ArrowDown'?1:-1)));b.forEach(function(x,n){x.classList.toggle('active',n===at);});if(b[at])b[at].scrollIntoView({block:'nearest'});}
+    else if(e.key==='Enter'&&!m.classList.contains('d-none')){e.preventDefault();var x=b[at]||(typed?b[0]:null);if(x)x.onmousedown(e);}else if(e.key==='Escape')close();};
+  set();
+});
+</script>
 </body>
 </html>

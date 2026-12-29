@@ -17,17 +17,17 @@ MANUAL = [
          steps=["Launch the app (double-click the Windows launcher, or open the server URL).",
                 "On the setup screen choose an admin username and password.",
                 "Set the USD to EGP rate (you can change it later).",
-                "Leave 'Load the base debtor ledger' ticked and click Complete setup.",
+                "Tick 'Load the opening ledger' if it is offered, and click Complete setup.",
                 "Sign in with the admin account you just created."],
-         tips=["Change the admin password after first sign-in.",
-               "The opening ledger loads to EGP 10,538,790 and USD 274,629."],
+         tips=["Passwords need at least 8 characters.",
+               "An empty system can also be filled later with Reports > Replace the Entire Ledger."],
          keywords=["setup", "install", "first run", "admin", "start"]),
     dict(id="login", cat="Getting Started", title="Signing in, users and roles",
          path="Login screen / Admin > Users", route="users", args={},
          summary="Everyone signs in with their own username. Admins manage the system; "
                  "standard users are the credit controllers.",
          steps=["Enter your username and password on the login screen.",
-                "Admins can add colleagues under Admin > Users & Controllers.",
+                "Admins can add colleagues under Admin > Users & Roles.",
                 "Give each person a role: 'admin' (full access) or 'user' (controller)."],
          tips=["Each controller should sign in as themselves so collections and calls are "
                "attributed correctly."],
@@ -63,9 +63,9 @@ MANUAL = [
 
     # ---------------- Ledger ----------------
     dict(id="ledger", cat="Ledger", title="The debtors ledger",
-         path="Ledger > Debtors Ledger", route="ledger", args={},
+         path="Ledger > Instalments (Debtors Ledger)", route="ledger", args={},
          summary="Every instalment with its live net balance, ageing bucket and status.",
-         steps=["Open Ledger > Debtors Ledger.",
+         steps=["Open Ledger > Instalments (Debtors Ledger).",
                 "Filter by currency and by status (overdue, current, settled, no date).",
                 "Each row shows original amount, received, net outstanding, due date, days "
                 "overdue, bucket and security."],
@@ -73,20 +73,20 @@ MANUAL = [
                "Click a customer reference to open that customer's page."],
          keywords=["ledger", "instalments", "balance", "net", "outstanding"]),
     dict(id="ageing", cat="Ledger", title="Aged debtors analysis",
-         path="Ledger > Aged Analysis (EGP / USD)", route="aged", args={"ccy": "EGP"},
+         path="Reports > Aged Analysis (EGP / USD)", route="aged", args={"ccy": "EGP"},
          summary="The aged trial balance: customers down the rows, ageing buckets across the "
                  "columns, with a total line - one schedule per currency.",
-         steps=["Open Ledger > Aged Analysis - EGP (or USD).",
+         steps=["Open Reports > Aged Analysis - EGP (or USD).",
                 "Read each customer's balance split across Current, 1-30, 31-60, 61-90, "
                 "91-180, 181-365 and 365+ days.",
                 "The bottom line totals every bucket for the whole ledger."],
          tips=["The overdue tail (91+ days) is shaded so problem debt stands out."],
          keywords=["ageing", "aged", "buckets", "analysis", "trial balance"]),
     dict(id="new_instalment", cat="Ledger", title="Adding a new instalment",
-         path="Ledger > + Add Instalment", route="new_instalment", args={},
+         path="Ledger > + Add Single Instalment", route="new_instalment", args={},
          summary="Record a new instalment for an existing customer, or create a brand-new "
                  "customer on the fly.",
-         steps=["Open Ledger > + Add Instalment.",
+         steps=["Open Ledger > + Add Single Instalment.",
                 "Enter the Instalment ID, Customer Ref, amount, due date, security and a "
                 "reference (cheque/invoice/contract number).",
                 "For a new customer, type a new Customer Ref plus their name and currency - "
@@ -95,10 +95,10 @@ MANUAL = [
          tips=["Give new customers a new reference such as EGP049 or USD015."],
          keywords=["new instalment", "add", "instalment", "due date", "reference"]),
     dict(id="import", cat="Ledger", title="Bulk import (instalments & payments)",
-         path="Ledger > Bulk Import", route="import_home", args={},
+         path="Reports > Bulk Import (Excel)", route="import_home", args={},
          summary="Bring in many instalments or receipts at once from a spreadsheet: download a "
                  "template, paste your rows, upload, review, confirm, and get an audit report.",
-         steps=["Open Ledger > Bulk Import.",
+         steps=["Open Reports > Bulk Import (Excel).",
                 "Download the Instalments (or Payments) template and open it in Excel.",
                 "Paste your rows under the headers in the same order (see the Instructions tab), "
                 "then delete the grey example rows and save.",
@@ -109,8 +109,9 @@ MANUAL = [
          tips=["Leave Customer Ref blank for a new customer and Collecta assigns the next "
                "unused code automatically; to add several instalments for the same new "
                "customer, give them the same Customer Name (or the same ref).",
-               "Enter only activity after the opening date (29 Jul 2026) so nothing is "
-               "double-counted; for a full catch-up import instalments first, then payments."],
+               "Machine and Serial No columns put instalments on a machine account.",
+               "Payments with the same reference, date and customer become one receipt.",
+               "This adds to the ledger. To load everything afresh, use Replace the Entire Ledger."],
          keywords=["import", "bulk", "upload", "excel", "spreadsheet", "template", "csv",
                    "mass", "batch", "audit", "paste"]),
     dict(id="legal", cat="Ledger", title="Legal sub-ledger & doubtful-debt provision",
@@ -139,9 +140,9 @@ MANUAL = [
 
     # ---------------- Customers ----------------
     dict(id="customers", cat="Customers", title="Customer list and search",
-         path="Customers > All Customers / Search", route="customers", args={},
+         path="Customers > Search Customers", route="customers", args={},
          summary="Browse or search every customer by account number, name or reference.",
-         steps=["Open Customers > All Customers / Search (or use the top search box).",
+         steps=["Open Customers > Search Customers (or use the top search box).",
                 "Type an account number, a name, or a reference and press Search.",
                 "Click a customer to open their full page."],
          tips=["Over-limit customers are highlighted in red."],
@@ -171,22 +172,22 @@ MANUAL = [
          keywords=["customer", "contact", "phone", "email", "notes", "comments", "history",
                    "credit limit", "owner"]),
     dict(id="credit_limits", cat="Customers", title="Credit limits",
-         path="Customers > Credit Limits", route="credit_limits", args={},
+         path="Customers > Set Credit Limits", route="credit_limits", args={},
          summary="See every customer's outstanding against their credit limit, with "
                  "over-limit accounts flagged.",
-         steps=["Open Customers > Credit Limits.",
+         steps=["Open Customers > Set Credit Limits.",
                 "Review outstanding, overdue, limit and headroom per customer.",
                 "Set or change a limit on the customer's own page."],
          tips=["Customers over their limit are flagged so you can put them on stop."],
          keywords=["credit limit", "over limit", "headroom", "exposure"]),
 
     dict(id="parts_accounts", cat="Customers", title="Machine vs Parts & Accessories accounts",
-         path="Ledger > + New Parts Sale", route="parts_new", args={},
+         path="Ledger > + Parts & Accessories Sale", route="parts_new", args={},
          summary="Every customer now has two separate credit accounts: the long-term Machine "
                  "instalment plan, and a short-term Parts & Accessories account for spare parts sold "
                  "on 30/60-day credit. The two are aged and reported separately and never mixed, but "
                  "the customer page also shows a combined total. Each is kept separate by currency.",
-         steps=["To record a parts sale, open Ledger > + New Parts Sale.",
+         steps=["To record a parts sale, open Ledger > + Parts & Accessories Sale.",
                 "Pick the customer, enter the amount and currency, and choose Net 30, Net 60 or a custom due date.",
                 "Parts sales are a single payment by the due date and need no guarantee.",
                 "On the customer page, the Machine account and the Parts & Accessories account are shown "
@@ -201,14 +202,15 @@ MANUAL = [
                    "machine", "two accounts", "parts credit limit"]),
 
     dict(id="machine_deal", cat="Ledger", title="Adding a new machine deal (contract-backed)",
-         path="Ledger > + New Machine Deal", route="machine_new", args={},
+         path="Ledger > + New Machine Deal / Contract", route="machine_new", args={},
          summary="Books a new machine instalment plan against a signed contract. The contract is the "
                  "authorisation, so no separate approval step is needed — but a contract reference is "
                  "required and stored on every instalment for the audit trail.",
-         steps=["Open Ledger > + New Machine Deal.",
+         steps=["Open Ledger > + New Machine Deal / Contract.",
                 "Pick the customer, currency, total contract value and number of instalments.",
                 "For USD deals, record the original contract FX rate so any future conversion can measure a gain or loss.",
-                "Enter the signed-contract reference (required) and submit — the value is split evenly across the instalments."],
+                "Enter the machine model and serial number, the down payment if there is one, and the signed-contract "
+                "reference (required), then submit — a machine account is opened and the rest is split across the instalments."],
          tips=["The contract is the authorisation; the reference is recorded on every instalment.",
                "EGP and USD deals stay in their own currency — nothing is converted here."],
          keywords=["machine", "new deal", "contract", "instalment plan", "add machine"]),
@@ -298,18 +300,18 @@ MANUAL = [
 
     # ---------------- Collections & chasing ----------------
     dict(id="collections", cat="Collections", title="Recording a receipt (oldest-first allocation)",
-         path="Collections > Record Collection", route="collections", args={},
-         summary="Record a receipt and let Collecta allocate it oldest instalment first within the chosen "
+         path="Collections > + Record a Receipt", route="collections", args={},
+         summary="One receipt is one record with its own number, however many instalments it pays. Record it and let Collecta allocate it oldest instalment first within the chosen "
                  "account, so ageing is always settled by the oldest debt. You confirm or override the "
                  "proposed split before anything posts. Receipts are single-currency.",
-         steps=["Open Collections > Record Collection.",
+         steps=["Open Collections > + Record a Receipt.",
                 "Pick the customer, the account (Machine or Parts) and the currency, then enter the amount received.",
                 "Collecta proposes a split — oldest due date first, filling each instalment before the next.",
                 "Review the proposal and the ageing impact; adjust any figure to override, then Confirm & post.",
                 "If the money doesn't fully cover an instalment it is left part-paid, and the next receipt clears that "
                 "instalment's remaining balance first.",
-                "Any amount beyond the open balance is held as unallocated credit on that account, shown on the "
-                "customer page and applied on the next receipt if you tick 'apply credit'."],
+                "Any amount beyond the open balance stays on account, is shown on the "
+                "customer page and is applied on the next receipt if you tick 'apply credit'."],
          tips=["Machine and Parts are settled separately — a receipt only ever touches the account you chose.",
                "Legal instalments are shown but not auto-allocated; you can still allocate to them deliberately.",
                "To settle a USD debt with EGP (or vice-versa), use Customers > Currency Conversion first (CFO/MD approval) — "
@@ -358,12 +360,77 @@ MANUAL = [
                "Collections stay attributed to whoever recorded the receipt."],
          keywords=["scorecard", "activity", "performance", "coverage", "promises", "controller", "commission"]),
 
+    dict(id="receipts", cat="Collections", title="Receipts: find, print and reverse",
+         path="Collections > Receipts", route="receipts_list", args={},
+         summary="Every receipt as one record with its number, amount, reference, the instalments it paid and, "
+                 "when the TriB link is on, where it stands with treasury.",
+         steps=["Open Collections > Receipts and search by number, customer or reference, or filter by date.",
+                "Open a receipt to see what it paid, or print it for the customer.",
+                "To correct a mistake, click Reverse, give the date and the reason. The instalments it paid open again.",
+                "Record the right receipt afresh."],
+         tips=["A receipt is never edited or deleted. The reversed one stays in the list with its reason.",
+               "Money of this receipt that was later used from the account balance is given back as well.",
+               "If treasury already approved it in TriB, treasury approves the reversal too."],
+         keywords=["receipt", "reverse", "reversal", "cancel", "bounced", "cheque", "correct", "mistake", "print"]),
+    dict(id="machines", cat="Ledger", title="Machine accounts (several machines per customer)",
+         path="Ledger > Machine Accounts", route="machines_list", args={},
+         summary="A customer can have several machines, each on its own account with its model, serial number, contract "
+                 "and currency, and its own instalments, balance and overdue.",
+         steps=["A new machine deal opens the account by itself.",
+                "For older deals, open the customer, click + Add a machine account, enter the machine and tick the "
+                "instalments that belong to it.",
+                "The customer page shows each machine with its own balance, and the total per currency.",
+                "When recording a receipt you can choose the machine; its instalments are then paid first."],
+         tips=["One machine account has one currency. A customer who buys in EGP and in USD has two accounts.",
+               "Instalments not linked to a machine still count in the customer's balance."],
+         keywords=["machine", "sub-account", "serial number", "several machines", "contract", "model"]),
+    dict(id="statement", cat="Customers", title="Customer statement",
+         path="Customer page > Statement", route=None, args={},
+         summary="Everything charged and received in one currency between two dates, with a running balance.",
+         steps=["Open the customer and click Statement.",
+                "Choose the currency and dates, then print or save it as a PDF."],
+         tips=["The closing balance equals the balance on the customer page for the same day."],
+         keywords=["statement", "account", "print", "running balance", "history"]),
+    dict(id="ledger_replace", cat="Ledger", title="Replace the entire ledger",
+         path="Reports > Replace the Entire Ledger", route="ledger_upload", args={},
+         summary="Loads every customer, machine and instalment, old and new, with what has been paid so far, from one "
+                 "Excel file in place of the present ledger.",
+         steps=["Click Download the present ledger and correct it, or start from the empty template.",
+                "Fill the four sheets: Customers, Machines, Instalments, On account. The Instructions sheet explains each column.",
+                "Upload the file. Every row is checked, and rows to correct are listed. Nothing has changed yet.",
+                "Compare the totals per currency with your own control totals: count, outstanding, overdue and on account.",
+                "Click Replace the ledger."],
+         tips=["The ledger it replaces is kept. Put it back brings it back, as long as nothing was recorded since.",
+               "Contact details, credit limits, owners and call history stay with each customer.",
+               "Customers missing from the file stay with a zero balance unless you tick to remove them.",
+               "Give every instalment its own ID and keep the same ID in later uploads."],
+         keywords=["replace", "upload", "entire ledger", "reload", "opening", "undo", "restore", "excel", "instalments"]),
+    dict(id="trib", cat="Collections", title="The link with TriB (accounting)",
+         path="Collections > TriB link", route="trib_home", args={},
+         summary="Collecta keeps the detail of what customers owe. TriB keeps one customers control account. The link "
+                 "carries receipts and invoices between them and compares the two every day.",
+         steps=["To connect: in TriB open the gear, then Collecta link, switch it on, choose the start date and create an "
+                "access key. Paste the TriB address and the key in Collections > TriB link and click Connect.",
+                "Record receipts here as usual. They go to TriB, where the treasury accountant matches them with the bank "
+                "and approves them.",
+                "Invoices raised in TriB open here by themselves. For a machine invoice, click Set the plan and give the "
+                "down payment, the number of instalments and the first due date.",
+                "Read News from TriB for anything needing attention, such as a rejected receipt or a returned cheque, "
+                "and click Done when it is dealt with.",
+                "At month end the balances go to TriB by themselves. TriB shows any customer that differs and why."],
+         tips=["A receipt rejected by treasury opens the debt again.",
+               "Receipts dated before the start date stay here; TriB has them in its opening balances.",
+               "If a machine deal was booked here first, the TriB invoice is matched to it by contract, serial number or amount.",
+               "A USD to EGP conversion must also be entered in TriB by treasury. Until then that customer shows a difference.",
+               "The link works with the page open or closed, but the site must be awake: Update now does it at once."],
+         keywords=["trib", "accounting", "treasury", "link", "api", "reconcile", "control account", "invoice", "month end", "key"]),
+
     # ---------------- Allocation ----------------
     dict(id="allocations", cat="Allocation", title="Allocating ledgers to controllers",
-         path="Allocation > Ledger Allocation", route="allocations", args={},
+         path="Admin > Ledger Allocation", route="allocations", args={},
          summary="A manager allocates ranges of customers to controllers, who become the "
                  "ledger owner. New customers are included automatically.",
-         steps=["Open Allocation > Ledger Allocation.",
+         steps=["Open Admin > Ledger Allocation.",
                 "Allocate a range: choose a controller and a Customer Ref range (e.g. "
                 "EGP001 to EGP024) or an account-number range.",
                 "Set a default owner per currency so new customers are allocated on creation.",
@@ -372,10 +439,10 @@ MANUAL = [
                "Performance and commission follow the ledger owner."],
          keywords=["allocation", "allocate", "ledger owner", "assign", "range"]),
     dict(id="targets", cat="Allocation", title="Collection targets",
-         path="Allocation > Collection Targets", route="commission_targets", args={},
+         path="Reports > Collection Targets", route="commission_targets", args={},
          summary="Optional targets per controller, currency and ageing bucket, used to show "
                  "achievement in the commission report.",
-         steps=["Open Allocation > Collection Targets.",
+         steps=["Open Reports > Collection Targets.",
                 "Choose a controller and currency, enter a target for each bucket, and Save."],
          tips=["Targets are optional - the commission report works without them."],
          keywords=["target", "goal", "collection target", "achievement"]),
@@ -426,9 +493,9 @@ MANUAL = [
 
     # ---------------- Admin ----------------
     dict(id="users_admin", cat="Admin", title="Users and controllers",
-         path="Admin > Users & Controllers", route="users", args={},
+         path="Admin > Users & Roles", route="users", args={},
          summary="Add, remove and reset users; set who is an admin and who is a controller.",
-         steps=["Open Admin > Users & Controllers.",
+         steps=["Open Admin > Users & Roles.",
                 "Add a user with a username, name, password and role.",
                 "Reset a password or delete a user from the list."],
          tips=["Controllers must be users so they can own ledgers and be paid commission."],
@@ -443,7 +510,7 @@ MANUAL = [
                 "maximise cash, reduce oldest, risk-based) and the calls-per-day.",
                 "Branding: set the product name and organisation name (white-label).",
                 "Database: paste a server/Neon connection string to switch to shared multi-user "
-                "mode, then restart."],
+                "mode, then restart. On Render, set DATABASE_URL there instead."],
          tips=["The organisation name appears on letters, emails and statements."],
          keywords=["settings", "fx", "email", "smtp", "commission", "strategy", "branding",
                    "database", "config"]),
@@ -517,8 +584,8 @@ MANUAL = [
                 "Authorised approvers (by default FM, CFO, MD) get an email and see it in the Approvals queue.",
                 "The approver signs in and clicks Approve or Reject. You can never approve your own request.",
                 "The decision, and the action it authorises, are recorded in the Audit Log."],
-         tips=["The reschedule and sales/maintenance functions that raise these requests arrive in the next "
-               "two update stages; this screen is the queue they feed into."],
+         tips=["If the customer paid or an instalment changed after the request was made, it cannot be approved "
+               "as it stands: reject it and ask again, so that nothing old is applied."],
          keywords=["approval", "authorise", "digital", "sign off", "reschedule", "cfo", "fm", "md",
                    "separation of duties", "pending"]),
     dict(id="audit", cat="Governance", title="Audit log",
@@ -527,7 +594,7 @@ MANUAL = [
                  "before/after detail.",
          steps=["Open Admin > Audit Log to review recent activity.",
                 "Entries include permission and plan changes, user changes, and approval decisions "
-                "(with reschedule and override actions added in the next stages).",
+                "(receipts, reversals, reschedules, conversions, overrides and ledger replacements).",
                 "The log cannot be edited from within the application."],
          tips=["This underpins the forensic standard of the system - nothing sensitive changes silently."],
          keywords=["audit", "log", "trail", "history", "forensic", "who", "changes"]),

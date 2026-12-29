@@ -1,0 +1,34 @@
+{% extends "base.html" %}{% block title %}Receipts{% endblock %}
+{% block content %}
+{% macro dl(fmt, label, col) %}<a class="btn btn-sm btn-outline-{{ col }}" href="{{ url_for('receipts_list', **{'from': start, 'to': end, 'ccy': a.get('ccy',''), 'status': a.get('status',''), 'q': a.get('q',''), 'export': fmt}) }}">{{ label }}</a>{% endmacro %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+  <h4 class="mb-0" style="color:#1f3864;">Receipts</h4>
+  <div class="noprint">{{ dl('csv','CSV','success') }} {{ dl('xlsx','Excel','success') }} {{ dl('pdf','PDF','danger') }}
+    {% if can('collections') %}<a class="btn btn-sm btn-primary" style="background:#1f3864;border:0;" href="{{ url_for('collections') }}">+ Record a receipt</a>{% endif %}</div>
+</div>
+<form method="get" class="row g-2 align-items-end mb-3 noprint">
+  <div class="col-auto"><label class="form-label small mb-0">From</label><input type="date" class="form-control form-control-sm" name="from" value="{{ start }}"></div>
+  <div class="col-auto"><label class="form-label small mb-0">To</label><input type="date" class="form-control form-control-sm" name="to" value="{{ end }}"></div>
+  <div class="col-auto"><label class="form-label small mb-0">Currency</label><select class="form-select form-select-sm" name="ccy"><option value="">All</option>{% for c in CURRENCIES %}<option {{ 'selected' if a.get('ccy')==c }}>{{ c }}</option>{% endfor %}</select></div>
+  <div class="col-auto"><label class="form-label small mb-0">Status</label><select class="form-select form-select-sm" name="status"><option value="">All</option>
+    <option value="live" {{ 'selected' if a.get('status')=='live' }}>Not reversed</option><option value="reversed" {{ 'selected' if a.get('status')=='reversed' }}>Reversed</option>
+    {% if trib_on %}{% for k,v in trib_labels.items() %}<option value="{{ k }}" {{ 'selected' if a.get('status')==k }}>{{ v }}</option>{% endfor %}{% endif %}</select></div>
+  <div class="col-auto"><label class="form-label small mb-0">Search</label><input class="form-control form-control-sm" name="q" value="{{ a.get('q','') }}" placeholder="Receipt, cheque, customer"></div>
+  <div class="col-auto"><button class="btn btn-sm btn-outline-secondary">Show</button></div>
+</form>
+<div class="card shadow-sm"><div class="card-body table-responsive">
+<table class="table table-sm table-hover">
+<thead><tr><th>Receipt</th><th>Date</th><th>Customer</th><th>Machine</th><th class="money">Amount</th><th class="money">On account</th><th>Method</th><th>Reference</th><th>By</th><th>Status</th></tr></thead><tbody>
+{% for r in rows %}<tr class="{{ 'text-muted' if not r.live }}">
+  <td><a href="{{ url_for('receipt_view', rid=r.id) }}">{{ r.number }}</a></td><td>{{ r.received_on }}</td>
+  <td><a href="{{ url_for('customer_detail', cid=r.customer_id) }}">{{ r.customer.cust_ref }}</a> <bdi>{{ r.customer.name }}</bdi></td>
+  <td>{{ r.machine.code if r.machine else ('Parts' if r.account_type=='PARTS' else '') }}</td>
+  <td class="money fw-bold {{ 'text-decoration-line-through' if not r.live }}">{{ r.amount|money(r.currency) }}</td>
+  <td class="money">{{ free[r.id]|money if r.live and free[r.id] else '' }}</td>
+  <td>{{ r.method }}</td><td>{{ r.cheque_number or r.txn_ref or '' }}</td><td>{{ r.received_by or '' }}</td>
+  <td>{% if not r.live %}<span class="badge bg-secondary">Reversed {{ r.reversed_on }}</span>{% endif %}
+      {% if r.trib_status %}<span class="badge bg-{{ 'success' if r.trib_status=='approved' else ('danger' if r.trib_status in ('error','rejected','bounced') else 'light text-dark border') }}">{{ trib_labels.get(r.trib_status, r.trib_status) }}</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="10" class="text-center text-muted py-3">No receipts in this period.</td></tr>{% endfor %}
+</tbody><tfoot>{% for c in CURRENCIES %}{% if tot[c] %}<tr class="fw-bold"><td colspan="4" class="text-end">Total {{ c }}, not reversed</td><td class="money">{{ tot[c]|money(c) }}</td><td colspan="5"></td></tr>{% endif %}{% endfor %}</tfoot></table>
+</div></div>
+{% endblock %}
